@@ -133,6 +133,7 @@ volatile uint32_t g_rxAmbig = 0;
 volatile uint32_t g_rxHeld = 0;
 volatile uint16_t g_rxSepNs = 0;
 volatile uint8_t  g_rxCluster = 0;
+volatile uint8_t  g_rxCal = 0;        // v32.41：1=阈值校准生效 0=占空比判据（阈值不可信时降级）
 
 // 判别阈值（cycle）：v32.29 起只用于「帧尾那一位」（它的低电平是帧间复位，
 // 不能拿高低比）。仍然按两簇均值的中点自适应，日志里当健康指标看。
@@ -222,7 +223,8 @@ bool fcRxActive() { return s_active; }
 
 // ---------- 帧结束：对齐 → 发布 ----------
 static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
-                                        uint16_t nGap, uint32_t perMax, bool abnormal) {
+                                        uint16_t nGap, uint32_t perMax, bool abnormal,
+                                        uint16_t nNear) {
     g_rxSeen = (uint32_t)(g_rxSeen + 1);
     uint32_t capUs = (uint32_t)((esp_cpu_get_cycle_count() - t0) * 25u / 4u / 1000u);
 
@@ -318,23 +320,49 @@ static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
             uint32_t t  = (lo + hi) / 2u;
             if (t < 24)  t = 24;
             if (t > 300) t = 300;
-            // 已经校准过就只做 1/4 跟随：空隙中心本身很稳，平滑只是为了别被单帧抖一下带走
-            s_thrCyc    = s_cal ? ((s_thrCyc * 3u + t) / 4u) : t;
-            s_cal       = 1;
-            // 空隙的「上界」宽度 = (空段格数 + 两侧各半格) —— 报得保守一点，
-            // 免得把 1 格空隙（真实 50~150ns）说成「两簇分得很开」。
-            g_rxSepNs   = (uint16_t)CYC_TO_NS((uint32_t)(bestLen + 1) << FC_HIST_SHIFT);
-            g_rxCluster = (bestLen >= 2) ? 1 : 0;   // 空隙上界 ≥150ns 才算分得开
+            // v32.41【位置守卫 —— v32.40 现场的救命补丁】
+            //   WS2812 的判决线只可能在位周期的前半段：0 码高 ≈0.3×周期、1 码高
+            //   ≈0.6~0.7×周期，理想阈值 ≈0.4~0.5×周期。v32.40 现场：断流把一串
+            //   0 码的高拉到 650~1081ns，它们自成一群（≥16 位），「最大空隙」落到
+            //   **真 1 码簇之上** → 阈值被抬到 600ns → **色帧全解成黑**：
+            //   模式 0 全灭、灯效模式 fcctl 把色帧也当「要求灭」→ 用户看到
+            //   「BF 发色时灯反而灭、BF 停发时灯效常亮」，像开关设反，其实是阈值。
+            //   守卫 1：空隙中心 < 0.6×位周期（理论 0.4~0.5，留测量拖尾余量）
+            //   守卫 2：右簇起点 < 0.75×位周期（1 码高不可能超过 ~0.75×周期，
+            //           更高的全是断流/毛刺假位，不配当 1 码簇的成员）
+            bool posOK = (t < s_periodCyc * 3u / 5u) &&
+                         (((uint32_t)(bestStart + bestLen) << FC_HIST_SHIFT)
+                            < s_periodCyc * 3u / 4u);
+            if (posOK) {
+                // 已经校准过就只做 1/4 跟随：空隙中心本身很稳，平滑只是为了别被单帧抖一下带走
+                s_thrCyc    = s_cal ? ((s_thrCyc * 3u + t) / 4u) : t;
+                s_cal       = 1;
+                // 空隙的「上界」宽度 = (空段格数 + 两侧各半格) —— 报得保守一点，
+                // 免得把 1 格空隙（真实 50~150ns）说成「两簇分得很开」。
+                g_rxSepNs   = (uint16_t)CYC_TO_NS((uint32_t)(bestLen + 1) << FC_HIST_SHIFT);
+                g_rxCluster = (bestLen >= 2) ? 1 : 0;   // 空隙上界 ≥150ns 才算分得开
+            } else {
+                // 空隙位置不像判决线 → 本帧不认任何阈值，退回占空比判据
+                s_cal = 0; g_rxSepNs = 0; g_rxCluster = 0;
+            }
         } else if (b0 < 0) {
             // 一位都没收到（不该发生，cnt≥24 才进来）：清校准，等下一帧
             s_cal = 0; g_rxSepNs = 0; g_rxCluster = 0;
         } else {
-            // 只有一簇（整帧同色 / 全灭）：没有可信空隙，保持现有阈值不动，
-            // 只把「没量到空隙」这件事报出去。
-            g_rxSepNs = 0;
-            g_rxCluster = 0;
+            // 只有一簇（整帧同色 / 全灭）或空隙两侧位数不够：没有可信空隙。
+            // v32.41：退回占空比，**不再保持现有阈值** —— v32.40 的「保持」会让
+            // 一个坏阈值永远钉在那里（600ns 就是这么活下来的）。占空比在纯色、
+            // 全黑帧上都判得对；等哪一帧出现可信空隙，会自动重新上阈值。
+            s_cal = 0; g_rxSepNs = 0; g_rxCluster = 0;
         }
     }
+    // v32.41【占空比一致性自愈】阈值与占空比大面积打架 = 阈值不可信，立刻降级。
+    //   正常时两判据几乎一致（临界位个位数）；阈值错位时（如 600ns 压在 1 码上）
+    //   每一个 1 码都打架。下一帧起用占空比，直到空隙法再次给出可信位置。
+    if (s_cal && cnt >= 48 && (uint32_t)nNear * 4u > (uint32_t)cnt) {
+        s_cal = 0; g_rxCluster = 0; g_rxSepNs = 0;
+    }
+    g_rxCal = s_cal;
     g_rxThrNs = (uint16_t)CYC_TO_NS(s_thrCyc);
 
     // ---------- v32.38：与上一帧的「位差」----------
@@ -552,8 +580,10 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
             //   两者一致直接采信；不一致时信 byThr，并记一次真正的「临界位」。
             bool one;
             if (tail) {
-                // 帧尾这一位的低电平是帧间复位，不能用占空比，只能看阈值
-                one = (h > s_thrCyc);
+                // 帧尾这一位的低电平是帧间复位，不能用占空比，只能看阈值。
+                // v32.41：未校准时用理论值 0.5×位周期，别拿启动默认 600ns 硬判
+                //（位周期 850ns 的线上 1 码高 ~595ns，600 会把帧尾的 1 码判成 0）。
+                one = (h > (s_cal ? s_thrCyc : (s_periodCyc / 2u)));
             } else {
                 bool byDuty = (h > lo);
                 bool byThr  = (h > s_thrCyc);
@@ -605,7 +635,7 @@ cap_done:
     g_rxSpike = (uint32_t)(g_rxSpike + nSpike);
     g_rxMerge = (uint32_t)(g_rxMerge + nMerge);
     g_rxNear  = (uint32_t)(g_rxNear + nNear);
-    fcEndFrame(cnt, t0, nGap, perMax, (glitch != 0) || (nGap != 0));
+    fcEndFrame(cnt, t0, nGap, perMax, (glitch != 0) || (nGap != 0), nNear);
     if (cnt >= 24) s_ghostRun = 0;
     FC_IRQ_CLEAR();
     portEXIT_CRITICAL_ISR(&s_capMux);

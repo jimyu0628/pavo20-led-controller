@@ -172,7 +172,7 @@ static void sendState(httpd_req_t* req) {
              //   amb   = 落在临界带（离阈值 ±31ns）的位数 / held = 其中被改用上一帧的位数
              //   sep   = 本帧 0/1 两簇之间空隙的宽度（ns），clu = 1 表示分得开、0 表示重叠
              //   bdwf  = 本窗口真正解出过多少帧（=0 时上面那些位差/变化数字全是旧值，不作判据）
-             "\"bdraw\":%d,\"amb\":%d,\"held\":%d,\"sep\":%d,\"clu\":%d,\"bdwf\":%d,"
+             "\"bdraw\":%d,\"amb\":%d,\"held\":%d,\"sep\":%d,\"clu\":%d,\"bdwf\":%d,\"cal\":%d,"
              "\"hvmin\":%u,\"hvmax\":%u,\"gms\":%u}",
              webGetMode(), webGetColor(), webGetSpeed(), webGetBright(),
              webGetCalib(), STRIP_MAX_LEDS,
@@ -206,6 +206,7 @@ static void sendState(httpd_req_t* req) {
              webGetTxRepeat(), webGetTxResetUs(),
              webGetRxBitDiffRaw(), webGetRxAmbig(), webGetRxHeld(),
              webGetRxSep(), webGetRxCluster(), webGetBdWindowFrames(),
+             webGetRxCal(),
              (unsigned)g_rxHaveMin, (unsigned)g_rxHaveMax, (unsigned)g_rxGapMs);
     httpd_resp_set_hdr(req, "Content-Type", "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");

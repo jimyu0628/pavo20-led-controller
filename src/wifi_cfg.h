@@ -99,6 +99,8 @@ int  webGetRxSep();
 int  webGetRxCluster();
 // 本 5 秒窗口里真正解出过多少帧。为 0 时上面所有「位差/变化」都是旧值，不能当判据。
 int  webGetBdWindowFrames();
+// v32.41：1=阈值校准生效；0=阈值不可信已自动降级为「占空比判据」（thr 值此时不作数）
+int  webGetRxCal();
 unsigned webGetTxSum();
 int  webGetTxSumChg();
 int  webGetTxRepeat();   // 每帧连发几遍（v32.39 默认 2）
