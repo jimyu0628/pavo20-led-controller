@@ -54,6 +54,9 @@ void fcRxHeadHex(char* buf, int buflen);
 // v32.43 诊断：前 8 颗灯的 RGB（已按色序映射）/ 本帧高位直方图（16×100ns，逗号分隔）
 void fcRxFrontHex(char* buf, int buflen);
 void fcRxHistStr(char* buf, int buflen);
+void fcRxHistWinStr(char* buf, int buflen);   // v32.39e：跨帧累计直方图，读后清零
+void fcRxWidthRle(char* buf, int buflen);     // v32.39e：本帧前96位位宽RLE（50ns单位）
+void fcRxFbStr(char* buf, int buflen);        // v32.39e：帧分桶 黑/中间/数据，读后清零
 
 // 诊断统计（主循环心跳打印用）
 extern volatile uint32_t g_rxFrames;   // 已上屏的帧数

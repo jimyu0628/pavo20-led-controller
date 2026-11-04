@@ -142,12 +142,19 @@ static void sendState(httpd_req_t* req) {
     char front[80], hist[96];
     fcRxFrontHex(front, sizeof(front));
     fcRxHistStr(hist, sizeof(hist));
+    // v32.39e：跨帧直方图 / 帧分桶 / 本帧位宽 RLE（static：sendState 单线程串行，
+    // 且 httpd 任务栈只有 4KB，别再往栈上压几百字节）
+    static char hwin[96], fbs[16], wrle[256];
+    fcRxHistWinStr(hwin, sizeof(hwin));
+    fcRxFbStr(fbs, sizeof(fbs));
+    fcRxWidthRle(wrle, sizeof(wrle));
     snprintf(buf, sizeof(buf),
              "{\"mode\":%d,\"color\":%d,\"spd\":%d,\"bright\":%d,\"count\":%d,\"maxc\":%d,"
              "\"cal\":%d,\"ssid\":\"%s\",\"ip\":\"%s\",\"sta\":%d,\"idle\":%d,"
              "\"v\":\"%s\",\"bld\":\"%s %s\",\"up\":%lu,\"rs\":%d,"
              "\"ble\":\"%s\",\"dns\":%d,\"fc\":%lu,\"msp\":\"%s\",\"bdiag\":\"%s\",\"boot\":\"%s\","
              "\"ford\":%d,\"fordn\":\"%s\",\"lend\":%u,\"head\":\"%s\",\"rxh\":\"%s\",\"hst\":\"%s\","
+             "\"hwin\":\"%s\",\"fb\":\"%s\",\"whs\":\"%s\","
              "\"bad\":%u,\"frag\":%u,\"clamp\":%u,\"ghost\":%u,\"mute\":%u,\"hmin\":%u,\"hmax\":%u,\"lomax\":%u,\"thr\":%u,"
              "\"dropb\":%u,\"cap\":%u,\"ratio\":%d,\"need\":%d,\"bleen\":%d,\"capd\":%d,"
              // v32.36：灯效模式与飞控开关（fcctl=接不接管，fcled=飞控要亮还是要灭，
@@ -181,7 +188,7 @@ static void sendState(httpd_req_t* req) {
              bleUartState(), wifiCfgDnsOk(), (unsigned long)g_rxFrames,
              mspTcpDiag(), bleUartDiag(), wifiCfgBootInfo(),
              webGetFcOrder(), fcRxOrderName(), (unsigned)g_rxLedAtEnd, head,
-             front, hist,
+             front, hist, hwin, fbs, wrle,
              (unsigned)g_rxBad, (unsigned)g_rxFrag, (unsigned)g_rxClamp,
              (unsigned)g_rxGhost, (unsigned)g_rxMute,
              (unsigned)g_rxHiMinNs, (unsigned)g_rxHiMaxNs,

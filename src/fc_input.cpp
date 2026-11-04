@@ -123,6 +123,20 @@ static uint16_t          s_prevCnt = 0;
 #define FC_HIST_BINS   128
 #define FC_HIST_SHIFT  3
 static uint16_t          s_hist[FC_HIST_BINS];
+// v32.39e：跨帧累计直方图 —— v32.39d 只看「最后一帧」，而现场证据（窗口高位最大
+// 868ns vs 本帧直方图最高 599ns）指向「帧与帧不一样」：有的帧带数据、有的帧近乎
+// 全黑，这正好解释灯带「跳变」。跨帧累计（读取时清零）就能看到 1 秒内全部帧的
+// 1 码到底有没有、有多少。
+static uint32_t          s_histWin[FC_HIST_BINS];
+// v32.39e：本帧前 96 位的原始高电平宽度（cycle），RLE 打出来直接看波形结构 ——
+// 纯红帧应当是 `5×16 11×8`（50ns 单位）循环：16 个 0 码 + 8 个 1 码。
+// 如果打出来全是 5，就是线上真没有 1 码（BF/飞控侧没发出来）；如果 11 的段被
+// 切碎/拉长，那是信号质量问题。
+static uint16_t          s_dbgW[96];
+static uint16_t          s_dbgN = 0;
+// v32.39e：按「每帧 1 码个数」给帧分桶（0=黑帧<32 · 1=中间 32~200 · 2=数据帧>200）。
+// 纯红时应几乎全是桶 2（42 颗 × 8 = 336）；若桶 0 也很多 = 帧在黑/数据之间交替。
+static volatile uint32_t g_rxFb[3];
 
 // 判别阈值（cycle）：v32.29 起只用于「帧尾那一位」（它的低电平是帧间复位，
 // 不能拿高低比）。仍然按两簇均值的中点自适应，日志里当健康指标看。
@@ -400,6 +414,7 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
     s_fLoMax = 0;
     s_h0Sum = 0; s_h0N = 0; s_h1Sum = 0; s_h1N = 0;
     s_pSum = 0; s_pN = 0;
+    s_dbgN = 0;                              // v32.39e：本帧位宽采样从头来
     memset(s_hist, 0, sizeof(s_hist));      // v32.43 诊断：本帧高位直方图
     uint16_t glitch = 0;
     uint16_t nSpike = 0, nMerge = 0, nNear = 0;
@@ -491,7 +506,11 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
             }
             if (cnt < FC_MAX_BITS) bp[cnt] = (uint8_t)one;
             cnt++;
-            if ((h >> FC_HIST_SHIFT) < FC_HIST_BINS) s_hist[h >> FC_HIST_SHIFT]++;  // v32.43 诊断
+            if ((h >> FC_HIST_SHIFT) < FC_HIST_BINS) {   // v32.43 诊断
+                s_hist[h >> FC_HIST_SHIFT]++;            // 本帧
+                s_histWin[h >> FC_HIST_SHIFT]++;         // v32.39e：跨帧累计
+            }
+            if (s_dbgN < 96) s_dbgW[s_dbgN++] = (uint16_t)h;   // v32.39e：前 96 位原始位宽
             if (h > s_fHiMax) s_fHiMax = h;
             if (h < s_fHiMin) s_fHiMin = h;
             if (lo > s_fLoMax) s_fLoMax = lo;
@@ -514,6 +533,12 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
 
 cap_done:
     if (glitch) g_rxBad = (uint32_t)(g_rxBad + 1);
+    // v32.39e：本帧按 1 码个数分桶（s_h1N 此刻就是本帧 1 码数）
+    {
+        uint32_t ones = (uint32_t)s_h1N;
+        g_rxFb[(ones < 32) ? 0 : ((ones <= 200) ? 1 : 2)] =
+            (uint32_t)(g_rxFb[(ones < 32) ? 0 : ((ones <= 200) ? 1 : 2)] + 1);
+    }
     g_rxSpike = (uint32_t)(g_rxSpike + nSpike);
     g_rxMerge = (uint32_t)(g_rxMerge + nMerge);
     g_rxNear  = (uint32_t)(g_rxNear + nNear);
@@ -746,4 +771,58 @@ void fcRxHistStr(char* buf, int buflen) {
         pos += snprintf(buf + pos, (size_t)(buflen - pos), "%u,", (unsigned)sum);
     }
     if (pos > 0) buf[pos - 1] = '\0';
+}
+
+// ---------- v32.39e 诊断③：跨帧累计直方图（≈两次读取之间的全部帧），读后清零 ----------
+// 与「本帧直方图」对照：本帧没有 1 码而累计有 → 帧在黑/数据之间交替（跳变根源）；
+// 累计也没有 → 飞控线上从头到尾就没发过像样的 1 码（BF/飞控侧问题）。
+void fcRxHistWinStr(char* buf, int buflen) {
+    if (buf == NULL || buflen < 8) return;
+    uint32_t snap[FC_HIST_BINS];
+    portENTER_CRITICAL(&s_capMux);
+    memcpy(snap, s_histWin, sizeof(snap));
+    memset(s_histWin, 0, sizeof(s_histWin));
+    portEXIT_CRITICAL(&s_capMux);
+    int pos = 0;
+    for (int b = 0; b < 16 && pos < buflen - 8; b++) {
+        uint32_t sum = snap[b * 2] + snap[b * 2 + 1];
+        pos += snprintf(buf + pos, (size_t)(buflen - pos), "%u,", (unsigned)sum);
+    }
+    if (pos > 0) buf[pos - 1] = '\0';
+}
+
+// ---------- v32.39e 诊断④：本帧前 96 位的原始位宽，RLE 压缩（50ns 单位）----------
+// 纯红正常波形（900ns 周期）应为 `5×16 11×8` 循环 —— 5≈250ns(0码) / 11≈550ns(1码)。
+// 全是 5 = 线上没有 1 码；11 的段变长/变碎 = 信号质量问题；无 24 周期结构 = 对齐乱。
+void fcRxWidthRle(char* buf, int buflen) {
+    if (buf == NULL || buflen < 8) return;
+    uint16_t w[96];
+    uint16_t n;
+    portENTER_CRITICAL(&s_capMux);
+    n = s_dbgN;
+    if (n > 96) n = 96;
+    memcpy(w, s_dbgW, (size_t)n * sizeof(uint16_t));
+    portEXIT_CRITICAL(&s_capMux);
+    int pos = 0;
+    for (int i = 0; i < n && pos < buflen - 12; ) {
+        int j = i + 1;
+        while (j < n && w[j] == w[i]) j++;
+        // 50ns 单位：8 cycle = 50ns（160MHz）
+        pos += snprintf(buf + pos, (size_t)(buflen - pos), "%ux%d ",
+                        (unsigned)((w[i] + 4u) >> 3), j - i);
+        i = j;
+    }
+    if (pos > 0) buf[pos - 1] = '\0';
+    else snprintf(buf, (size_t)buflen, "-");
+}
+
+// ---------- v32.39e 诊断⑤：按每帧 1 码数分桶（黑 <32 · 中间 32~200 · 数据 >200），读后清零 ----------
+void fcRxFbStr(char* buf, int buflen) {
+    if (buf == NULL || buflen < 8) return;
+    uint32_t b0, b1, b2;
+    portENTER_CRITICAL(&s_capMux);
+    b0 = g_rxFb[0]; b1 = g_rxFb[1]; b2 = g_rxFb[2];
+    g_rxFb[0] = g_rxFb[1] = g_rxFb[2] = 0;
+    portEXIT_CRITICAL(&s_capMux);
+    snprintf(buf, (size_t)buflen, "%u/%u/%u", (unsigned)b0, (unsigned)b1, (unsigned)b2);
 }

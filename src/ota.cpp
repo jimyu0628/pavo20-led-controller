@@ -8,7 +8,7 @@
 
 // v32.39d = **完全相同的 v32.39 解码/判决逻辑**，只额外加两行诊断打印
 //   （前 8 颗 RGB / 本帧高位直方图）。d 后缀就是提醒：这一版不是新判据，是取证。
-static const char* OTA_VER = "v32.39d"; // 版本号唯一来源；小版本号区分每次修正
+static const char* OTA_VER = "v32.39e"; // 版本号唯一来源；小版本号区分每次修正
 
 const char* otaVersion() { return OTA_VER; }
 
