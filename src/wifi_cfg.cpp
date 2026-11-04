@@ -158,8 +158,8 @@ static void sendState(httpd_req_t* req) {
              "\"df\":%u,\"dlms\":%u,"
              "\"bad\":%u,\"frag\":%u,\"clamp\":%u,\"ghost\":%u,\"mute\":%u,\"hmin\":%u,\"hmax\":%u,\"lomax\":%u,\"thr\":%u,"
              "\"dropb\":%u,\"cap\":%u,\"ratio\":%d,\"need\":%d,\"bleen\":%d,\"capd\":%d,"
-             // v32.36：灯效模式与飞控开关（fcctl=接不接管，fcled=飞控要亮还是要灭，
-             // fclive=最近有没有读到飞控状态 —— 0 就是没信号，此时灯效常亮）
+             // 1.0.02：飞控 LEDLOW 总开关（fcctl=接不接管，fcled=允许亮(1)/要求灭(0)，
+             // fclive=最近有没有读到飞控状态 —— 0 就是没信号，此时按「允许亮」处理）
              "\"fcctl\":%d,\"fcled\":%d,\"fclive\":%d,"
              // v32.29：健康诊断
              "\"tx\":%d,\"txf\":%d,\"lpm\":%d,\"sil\":%d,\"rxs\":%d,"
