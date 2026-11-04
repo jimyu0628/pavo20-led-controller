@@ -113,37 +113,20 @@ static volatile bool     s_frameReady = false;
 // 三缓冲里另外两块什么时候被覆盖是不确定的，只有自己留一份才准。
 static uint8_t           s_prevBits[FC_MAX_BITS];
 static uint16_t          s_prevCnt = 0;
-// ---------- v32.40：判决用的两件新东西 ----------
-// ① 高位直方图：8 cycle（50ns）一格，覆盖 0~6400ns。
-//   为什么要它：阈值必须落在两簇之间的**空隙**里。旧代码取两簇均值的中点，
-//   可这台飞控 0 码高位低到 218、1 码高到 543，均值中点算出来 375 恰好压在
-//   0 码的上沿（0 码最高约 370）—— 判决线贴着簇沿，那片位每帧随机翻，
-//   现场 21 位位差就是这么来的。直方图能直接看见空隙在哪，阈值放进空隙中心。
-// ② 临界带位图：离阈值 ±FC_AMB_CYC 以内的位标出来，帧尾对齐后沿用上一帧。
-#define FC_HIST_BINS   128
-#define FC_HIST_SHIFT  3          // 8 cycle / 格 = 50ns
-#define FC_AMB_CYC     5          // ±5 cycle ≈ ±31ns
-#define FC_AMB_BYTES   ((FC_MAX_BITS + 7) / 8)
-static uint16_t          s_hist[FC_HIST_BINS];
-static uint8_t           s_amb[3][FC_AMB_BYTES];
-static volatile uint16_t s_ambN = 0;      // 本帧带内位数（ISR 填）
 
-volatile uint32_t g_rxBitDiffRaw = 0;
-volatile uint32_t g_rxAmbig = 0;
-volatile uint32_t g_rxHeld = 0;
-volatile uint16_t g_rxSepNs = 0;
-volatile uint8_t  g_rxCluster = 0;
-volatile uint8_t  g_rxCal = 0;        // v32.41：1=阈值校准生效 0=占空比判据（阈值不可信时降级）
-// v32.42：把「判成 0 的位的高电平均值 / 判成 1 的位的高电平均值 / 两簇中心」报出去。
-//   这三个数才是「阈值到底压在哪」的硬证据：判 0 均值 ≈ 判 1 均值就说明整帧被判成一类
-//   （现场「BF 发色却全黑」就是这个形态），不用再猜。
-volatile uint16_t g_rxH0Ns = 0, g_rxH1Ns = 0;   // 判 0 / 判 1 的高电平均值
-volatile uint16_t g_rxC0Ns = 0, g_rxC1Ns = 0;   // k-means 两簇中心
+// ---------- v32.43【诊断用：高位直方图】----------
+// 只为一件事：把「0 码高 / 1 码高」的真实分布画出来。
+// v32.39~v32.42 四版都在猜阈值该放哪儿，可谁也没见过分布本身 ——
+// 现场 `高位 237~868ns`（位周期 900ns）说明 0 码高被拉到了接近一整个周期，
+// 如果两簇已经糊成一团，那任何阈值都判不准，问题在线上、不在判据。
+// 8 cycle 一格 = 50ns，128 格覆盖 0~6400ns，打日志时合成 16 段（每段 100ns）。
+#define FC_HIST_BINS   128
+#define FC_HIST_SHIFT  3
+static uint16_t          s_hist[FC_HIST_BINS];
 
 // 判别阈值（cycle）：v32.29 起只用于「帧尾那一位」（它的低电平是帧间复位，
-// 不能拿高低比）。v32.42 起还有一个来源：没有可信两簇结构时按 0.45×位周期给。
-// 初值 = 0.45×1250ns ≈ 562ns，别再拿 600ns 那种「压在 1 码高上」的值开机。
-static volatile uint32_t s_thrCyc = FC_PERIOD_NOM * 9u / 20u;   // 90 cycle ≈ 562ns
+// 不能拿高低比）。仍然按两簇均值的中点自适应，日志里当健康指标看。
+static volatile uint32_t s_thrCyc = 96;      // 600ns
 static volatile uint8_t  s_cal = 0;
 // 位周期估计（cycle），按接受位的 (高+低) 均值平滑跟随
 static volatile uint32_t s_periodCyc = FC_PERIOD_NOM;
@@ -229,8 +212,7 @@ bool fcRxActive() { return s_active; }
 
 // ---------- 帧结束：对齐 → 发布 ----------
 static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
-                                        uint16_t nGap, uint32_t perMax, bool abnormal,
-                                        uint16_t nNear) {
+                                        uint16_t nGap, uint32_t perMax, bool abnormal) {
     g_rxSeen = (uint32_t)(g_rxSeen + 1);
     uint32_t capUs = (uint32_t)((esp_cpu_get_cycle_count() - t0) * 25u / 4u / 1000u);
 
@@ -288,84 +270,23 @@ static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
         }
     }
 
-    // ---------- v32.40：判别阈值 = 本帧高位直方图「最大空隙」的中心 ----------
-    // 旧做法（v32.29~v32.39）取两簇**均值**的中点，看起来合理，实际吃过一次大亏：
-    //   现场 0 码高位 218~370（均值被少数低位拖到 ~280）、1 码高位 470~543（均值 ~500）
-    //   → 中点 390，再经 3:1 平滑落到 375。而 0 码最高能到 370 —— 判决线离 0 码
-    //   上沿只有 5ns，那一片位每帧随机翻，日志里就是「位差 21 位」。
-    //   **均值中点会被簇的宽度骗**：哪一簇更宽，中点就被拽向它。
-    // 直方图空隙法直接量「两簇之间哪儿是空的」，把阈值放进空隙正中，
-    // 两边各留一半余量。同时把空隙宽度报出去（g_rxSepNs）——
-    // 空隙塌到 1 格（50ns）以下就是「信号本身已经到极限」，那时只能靠 B（临界带保持）。
-    {
-        int b0 = -1, b1 = -1;
-        for (int i = 0; i < FC_HIST_BINS; i++) {
-            if (s_hist[i]) { if (b0 < 0) b0 = i; b1 = i; }
-        }
-        // v32.42【空隙法 → 2 均值聚类】v32.40/41 的空隙法两次翻车：
-        //   ① 「最大空隙」会被假簇骗走 —— 断流把一串 0 码高拉到 650~1081ns 自成一群，
-        //      最大空隙就落到真 1 码簇**之上**，阈值被抬到 600ns；
-        //   ② 信号被噪声抹平后直方图**没有全空的格子**，空隙法一个空隙都找不到，
-        //      s_cal 永远是 0 —— 现场 266 帧一帧都没校准上，就是这个原因。
-        //   2 均值聚类不要求「中间空一格」，只要求两簇中心分得开；种子固定成
-        //   「最低那一簇」和「0.55×位周期」，所以不会被某一簇的宽尾巴拽走。
-        uint32_t c0 = 0, c1 = 0, m0 = 0, m1 = 0;
-        if (b0 >= 0) {
-            const uint32_t HC = 1u << (FC_HIST_SHIFT - 1);
-            c0 = ((uint32_t)b0 << FC_HIST_SHIFT) + HC;    // 种子①：最低一簇 = 0 码簇
-            c1 = s_periodCyc * 11u / 20u;                 // 种子②：0.55×位周期 ≈ 1 码簇
-            for (int it = 0; it < 4; it++) {              // 4 轮足够，128 格 × 4 次开销可忽略
-                uint32_t s0 = 0, s1 = 0, n0 = 0, n1 = 0;
-                for (int i = b0; i <= b1; i++) {
-                    uint16_t w = s_hist[i];
-                    if (!w) continue;
-                    uint32_t ctr = ((uint32_t)i << FC_HIST_SHIFT) + HC;
-                    uint32_t d0 = (ctr > c0) ? (ctr - c0) : (c0 - ctr);
-                    uint32_t d1 = (ctr > c1) ? (ctr - c1) : (c1 - ctr);
-                    if (d0 <= d1) { s0 += ctr * w; n0 += w; }
-                    else          { s1 += ctr * w; n1 += w; }
-                }
-                if (!n0 || !n1) break;
-                c0 = s0 / n0; c1 = s1 / n1; m0 = n0; m1 = n1;
-            }
-        }
-        uint32_t sep = (c1 > c0) ? (c1 - c0) : 0;
-        uint32_t t   = (c0 + c1) / 2u;
-        // 验收：两侧各 ≥16 位、两簇中心至少差 150ns 且差 ≥15% 的 0 码高
-        //（差得太少 = 一簇被硬切成两半，整帧同色/全灭时必然如此，不能据此定阈值）、
-        // 中点必须落在 0.28~0.60×位周期（判决线只可能在这里）。
-        bool ok = (m0 >= 16 && m1 >= 16 && sep >= 24 && sep * 100u >= c0 * 15u &&
-                   t >= s_periodCyc * 7u / 25u && t <= s_periodCyc * 3u / 5u);
-        if (ok) {
-            // 已校准就只做 1/4 跟随：簇心本身很稳，平滑只是为了别被单帧抖一下带走
-            s_thrCyc = s_cal ? ((s_thrCyc * 3u + t) / 4u) : t;
-            s_cal    = 1;
-            g_rxSepNs   = (uint16_t)CYC_TO_NS(sep);        // 报「簇距」，比空隙宽度实在
-            g_rxCluster = (sep >= 16) ? 1 : 0;             // 簇距 ≥100ns 才算分得开
-            g_rxC0Ns = (uint16_t)CYC_TO_NS(c0);
-            g_rxC1Ns = (uint16_t)CYC_TO_NS(c1);
+    // 判别阈值：两簇（0 码高位均值 / 1 码高位均值）的中点
+    if (s_h0N >= 8 && s_h1N >= 8) {
+        uint32_t a0 = s_h0Sum / s_h0N;
+        uint32_t a1 = s_h1Sum / s_h1N;
+        if (a1 > a0 + a0 / 3u) {
+            uint32_t t = (a0 + a1) / 2u;
+            if (t < 24) t = 24;
+            if (t > 300) t = 300;
+            s_thrCyc = s_cal ? ((s_thrCyc * 3 + t) / 4) : t;
+            s_cal = 1;
         } else {
-            // 没有可信两簇结构：阈值按 **0.45×位周期** 的理论位置给，不再保留旧值
-            //（v32.40 的「保持」让 600ns 这种压在 1 码高上的坏阈值永远活着）。
-            s_cal    = 0;
-            s_thrCyc = s_periodCyc * 9u / 20u;
-            g_rxSepNs = 0; g_rxCluster = 0;
-            g_rxC0Ns = (uint16_t)CYC_TO_NS(c0);
-            g_rxC1Ns = (uint16_t)CYC_TO_NS(c1);
+            // v32.33：两簇分不开 = 本帧判得很乱（阈值已经不可信）。
+            // 直接作废校准，下一帧退回「高 vs 低」重新学一遍 —— 闭环自纠，
+            // 免得一个偏掉的阈值把后续所有帧都带歪（全亮 / 全暗那种）。
+            s_cal = 0;
         }
     }
-    // v32.41【占空比一致性自愈】阈值与占空比大面积打架 = 阈值不可信，立刻降级。
-    //   正常时两判据几乎一致（临界位个位数）；阈值错位时（如 600ns 压在 1 码上）
-    //   每一个 1 码都打架。下一帧起退回理论阈值 + 占空比，直到再次找到两簇结构。
-    if (s_cal && cnt >= 48 && (uint32_t)nNear * 4u > (uint32_t)cnt) {
-        s_cal = 0; g_rxCluster = 0; g_rxSepNs = 0;
-        s_thrCyc = s_periodCyc * 9u / 20u;
-    }
-    // v32.42：把「判 0 / 判 1 的高电平均值」报出去 —— 这两个数相等就说明整帧被判成
-    //   了一类（现场「BF 发色却全黑」的形态），差得开就说明判决线压对了。
-    g_rxH0Ns = s_h0N ? (uint16_t)CYC_TO_NS(s_h0Sum / s_h0N) : 0;
-    g_rxH1Ns = s_h1N ? (uint16_t)CYC_TO_NS(s_h1Sum / s_h1N) : 0;
-    g_rxCal = s_cal;
     g_rxThrNs = (uint16_t)CYC_TO_NS(s_thrCyc);
 
     // ---------- v32.38：与上一帧的「位差」----------
@@ -379,42 +300,19 @@ static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
     // 【怎么比】两帧帧头丢的位数不同（每帧 1~3 颗），所以只能**按帧尾对齐**：
     //   比较两帧的最后 m 位，m = min(本帧位数, 上帧位数)。帧尾永远对齐，这是唯一可靠锚点。
     {
-        uint8_t* curB = s_bits[s_wr];
-        uint8_t* amb  = s_amb[s_wr];
         uint16_t m = (cnt < s_prevCnt) ? cnt : s_prevCnt;
-        uint32_t raw = 0, eff = 0, held = 0;
         if (s_prevCnt > 0 && m > 0) {
+            const uint8_t* curB  = s_bits[s_wr];
             const uint8_t* prevB = s_prevBits;
-            // ① 原始位差：先把「本来判成什么样」如实记下来
+            uint32_t d = 0;
             for (uint16_t j = 0; j < m; j++) {
-                if (curB[cnt - 1 - j] != prevB[s_prevCnt - 1 - j]) raw++;
+                if (curB[cnt - 1 - j] != prevB[s_prevCnt - 1 - j]) d++;
             }
-            // ② v32.40：临界带内的位，按帧尾对齐沿用上一帧
-            //    为什么这一步能治「随机 1/3 颗稍暗」：那些位的真值没变，只是每帧
-            //    在判决线上随机落一边。沿用上一帧 = 把它钉住，画面立刻恒定。
-            //    为什么不会把「真的变色」拖慢：真值一变，高位立刻跳到另一簇、
-            //    离开带子，下一帧照实更新，零延迟 —— 带子只覆盖 ±31ns 这一小段。
-            for (uint16_t j = 0; j < m; j++) {
-                uint16_t ci = (uint16_t)(cnt - 1 - j);
-                if (amb[ci >> 3] & (uint8_t)(1u << (ci & 7))) {
-                    uint8_t pv = prevB[s_prevCnt - 1 - j];
-                    if (curB[ci] != pv) { curB[ci] = pv; held++; }
-                }
-            }
-            // ③ 生效位差：这才是真正送进颜色映射的东西（应恒为 0）
-            for (uint16_t j = 0; j < m; j++) {
-                if (curB[cnt - 1 - j] != prevB[s_prevCnt - 1 - j]) eff++;
-            }
-            g_rxBitDiff = eff;
-            if (eff > g_rxBitDiffMax) g_rxBitDiffMax = eff;
-            if (eff > 0) g_rxBitDiffN = (uint32_t)(g_rxBitDiffN + 1);
-        } else {
-            g_rxBitDiff = 0;   // 第一帧没有基准，不报位差（否则会凭空报上千位）
+            g_rxBitDiff = d;
+            if (d > g_rxBitDiffMax) g_rxBitDiffMax = d;
+            if (d > 0) g_rxBitDiffN = (uint32_t)(g_rxBitDiffN + 1);
         }
-        g_rxBitDiffRaw = raw;
-        g_rxHeld  = held;
-        g_rxAmbig = s_ambN;
-        memcpy(s_prevBits, curB, cnt);
+        memcpy(s_prevBits, s_bits[s_wr], cnt);
         s_prevCnt = cnt;
     }
 
@@ -497,16 +395,12 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
     // 复位本帧统计
     uint8_t* bp = s_bits[s_wr];
     uint16_t cnt = 0;
-    // v32.40：本帧直方图（256B）与临界带位图（192B）清零。20Hz 下这点 memset
-    // 完全可以忽略，而它换来的是「阈值落在真空隙里」这件事每帧都重新量一遍。
-    memset(s_hist, 0, sizeof(s_hist));
-    memset(s_amb[s_wr], 0, FC_AMB_BYTES);
-    s_ambN = 0;
     s_fHiMin = 0xFFFFFFFFu;
     s_fHiMax = 0;
     s_fLoMax = 0;
     s_h0Sum = 0; s_h0N = 0; s_h1Sum = 0; s_h1N = 0;
     s_pSum = 0; s_pN = 0;
+    memset(s_hist, 0, sizeof(s_hist));      // v32.43 诊断：本帧高位直方图
     uint16_t glitch = 0;
     uint16_t nSpike = 0, nMerge = 0, nNear = 0;
     uint16_t nGap = 0;          // v32.33：本帧断流位数
@@ -583,19 +477,10 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
             //   两者一致直接采信；不一致时信 byThr，并记一次真正的「临界位」。
             bool one;
             if (tail) {
-                // 帧尾这一位的低电平是帧间复位，不能用占空比，只能看阈值。
-                // s_cal=0 时 s_thrCyc 已经是 0.45×位周期（帧尾里现算的），不会是陈旧值
+                // 帧尾这一位的低电平是帧间复位，不能用占空比，只能看阈值
                 one = (h > s_thrCyc);
             } else {
-                // v32.42【占空比分割点 50% → 42% —— 「BF 发色却全黑」的根因】
-                //   旧写法 h > lo 等价于「高 > 50% 周期」。可 BF 的 WS2812 位周期是
-                //   1250ns（0 码高 ~300、1 码高 ~600~700），1 码高的占空比只有
-                //   0.48~0.56，紧贴 50%。长线电容 + 串阻把上升沿拖慢几十 ns，
-                //   1 码就整片掉到 50% 以下 → **整帧判成全 0 → 灯全黑**，
-                //   而 v32.39 是拿 387ns 的绝对阈值判的，所以它一直「正常」。
-                //   0 码高的占空比只有 0.24~0.35，42% 对两边都留余量；
-                //   关键是这个比例与位周期绝对值无关，1250 / 925 / 856ns 都成立。
-                bool byDuty = ((uint32_t)h * 100u > (uint32_t)(h + lo) * 42u);
+                bool byDuty = (h > lo);
                 bool byThr  = (h > s_thrCyc);
                 if (!s_cal) {          // 还没校准：没有可信阈值，用占空比
                     one = byDuty;
@@ -604,22 +489,9 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
                     if (byDuty != byThr) nNear++;   // 两判据打架 = 真临界位
                 }
             }
-            if (cnt < FC_MAX_BITS) {
-                bp[cnt] = (uint8_t)one;
-                // v32.40：① 高位直方图（帧尾算空隙/阈值用）
-                //         ② 临界带标记（帧尾沿用上一帧用）
-                uint32_t hb = h >> FC_HIST_SHIFT;
-                if (hb < FC_HIST_BINS) s_hist[hb]++;
-                if (s_cal) {
-                    int32_t dd = (int32_t)h - (int32_t)s_thrCyc;
-                    if (dd < 0) dd = -dd;
-                    if (dd <= FC_AMB_CYC) {
-                        s_amb[s_wr][cnt >> 3] |= (uint8_t)(1u << (cnt & 7));
-                        s_ambN++;
-                    }
-                }
-            }
+            if (cnt < FC_MAX_BITS) bp[cnt] = (uint8_t)one;
             cnt++;
+            if ((h >> FC_HIST_SHIFT) < FC_HIST_BINS) s_hist[h >> FC_HIST_SHIFT]++;  // v32.43 诊断
             if (h > s_fHiMax) s_fHiMax = h;
             if (h < s_fHiMin) s_fHiMin = h;
             if (lo > s_fLoMax) s_fLoMax = lo;
@@ -645,7 +517,7 @@ cap_done:
     g_rxSpike = (uint32_t)(g_rxSpike + nSpike);
     g_rxMerge = (uint32_t)(g_rxMerge + nMerge);
     g_rxNear  = (uint32_t)(g_rxNear + nNear);
-    fcEndFrame(cnt, t0, nGap, perMax, (glitch != 0) || (nGap != 0), nNear);
+    fcEndFrame(cnt, t0, nGap, perMax, (glitch != 0) || (nGap != 0));
     if (cnt >= 24) s_ghostRun = 0;
     FC_IRQ_CLEAR();
     portEXIT_CRITICAL_ISR(&s_capMux);
@@ -730,9 +602,6 @@ void fcRxReset() {
     // 只会凭空报出上千个位差，把现场判断带偏。
     s_prevCnt = 0;
     g_rxBitDiff = 0;
-    g_rxBitDiffRaw = 0;   // v32.40
-    g_rxHeld = 0;
-    g_rxAmbig = 0;
 }
 
 // ---------- 轮询：取完整帧 ----------
@@ -832,4 +701,49 @@ void fcRxHeadHex(char* buf, int buflen) {
     }
     if (pos > 0 && buf[pos - 1] == ' ') buf[pos - 1] = '\0';
     if (pos == 0) snprintf(buf, (size_t)buflen, "-");
+}
+
+// ---------- v32.43 诊断①：最近一帧**前 8 颗**灯的 RGB（已按色序映射）----------
+// 为什么要前 8 颗：帧头对齐是有疑问的地方（每帧丢几位未知），前几颗最能暴露
+// 「整帧平移」；而「白/青/黄」这类颜色说明某些通道多出了 1，看一眼十六进制就分得清：
+//   · 每颗都是 FF0000（蓝绿为零）        → 解码干净，问题在灯珠侧（3.3V 电平/锁存）
+//   · 出现 FFFFFF / 00FFFF 这类           → 0 码被判成 1（B/G 通道混进 1）
+//   · 每颗都是 FF8000 / 7FFF00 这类渐变    → 整帧平移（帧头位数算错），不是判错
+void fcRxFrontHex(char* buf, int buflen) {
+    if (buf == NULL || buflen < 4) return;
+    buf[0] = '\0';
+    if (g_rxFrameEnd == 0) { snprintf(buf, (size_t)buflen, "-"); return; }
+    uint8_t raw[8][3];
+    int got = 0;
+    uint8_t p = s_pub;
+    uint16_t cnt = s_nbits[p];
+    const uint8_t* m = s_orderMap[(s_rxOrder < 6) ? s_rxOrder : 0];
+    portENTER_CRITICAL(&s_capMux);
+    uint16_t start = (uint16_t)(cnt % 24);
+    int n = (cnt >= 24 && start < cnt) ? (int)((cnt - start) / 24) : 0;
+    for (int i = 0; i < n && got < 8; i++, got++) {
+        fcGetLed(s_bits[p], start, i, raw[got]);
+    }
+    portEXIT_CRITICAL(&s_capMux);
+    int pos = 0;
+    for (int i = 0; i < got && pos < buflen - 10; i++) {
+        pos += snprintf(buf + pos, (size_t)(buflen - pos), "%02X%02X%02X ",
+                        raw[i][m[0]], raw[i][m[1]], raw[i][m[2]]);
+    }
+    if (pos > 0 && buf[pos - 1] == ' ') buf[pos - 1] = '\0';
+    if (pos == 0) snprintf(buf, (size_t)buflen, "-");
+}
+
+// ---------- v32.43 诊断②：本帧高位直方图（16 段 × 100ns）+ 判 0/判 1 均值 ----------
+// 读法：前几段是 0 码簇、后几段是 1 码簇；两簇之间是空的 → 有救，调阈值就行；
+// 中间每一段都有几千位 → 两簇已经糊在一起，任何阈值都会误判，只能改硬件。
+void fcRxHistStr(char* buf, int buflen) {
+    if (buf == NULL || buflen < 8) return;
+    if (g_rxFrameEnd == 0) { snprintf(buf, (size_t)buflen, "-"); return; }
+    int pos = 0;
+    for (int b = 0; b < 16 && pos < buflen - 8; b++) {
+        uint32_t sum = (uint32_t)s_hist[b * 2] + s_hist[b * 2 + 1];
+        pos += snprintf(buf + pos, (size_t)(buflen - pos), "%u,", (unsigned)sum);
+    }
+    if (pos > 0) buf[pos - 1] = '\0';
 }

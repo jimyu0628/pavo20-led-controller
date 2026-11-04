@@ -132,18 +132,22 @@ static void sendState(httpd_req_t* req) {
     // v32.33：改 static。这条串已经 800 字节上下，放在栈上要占 httpd 任务
     // 默认 4KB 栈的 1/4，再叠 snprintf 内部开销，是「偶发重启」的可疑点之一。
     // httpd 是单线程串行处理，static 不会有并发问题。
-    static char buf[1600];
+    static char buf[1900];
     // v32.27：把最近一帧前 4 颗灯的「线路原始字节」也吐给网页（形如 00FF00 00FF00 …）。
     // 飞控设成纯红时：原始字节里哪个位置是 FF，就说明字节序是哪个 —— 排颜色问题时
     // 不用猜、也不用插 USB 看串口，网页日志里直接能对。
     char head[48];
     fcRxHeadHex(head, sizeof(head));
+    // v32.43 诊断：前 8 颗的 RGB（已映射）+ 本帧高位直方图（16 段 × 100ns）
+    char front[80], hist[96];
+    fcRxFrontHex(front, sizeof(front));
+    fcRxHistStr(hist, sizeof(hist));
     snprintf(buf, sizeof(buf),
              "{\"mode\":%d,\"color\":%d,\"spd\":%d,\"bright\":%d,\"count\":%d,\"maxc\":%d,"
              "\"cal\":%d,\"ssid\":\"%s\",\"ip\":\"%s\",\"sta\":%d,\"idle\":%d,"
              "\"v\":\"%s\",\"bld\":\"%s %s\",\"up\":%lu,\"rs\":%d,"
              "\"ble\":\"%s\",\"dns\":%d,\"fc\":%lu,\"msp\":\"%s\",\"bdiag\":\"%s\",\"boot\":\"%s\","
-             "\"ford\":%d,\"fordn\":\"%s\",\"lend\":%u,\"head\":\"%s\","
+             "\"ford\":%d,\"fordn\":\"%s\",\"lend\":%u,\"head\":\"%s\",\"rxh\":\"%s\",\"hst\":\"%s\","
              "\"bad\":%u,\"frag\":%u,\"clamp\":%u,\"ghost\":%u,\"mute\":%u,\"hmin\":%u,\"hmax\":%u,\"lomax\":%u,\"thr\":%u,"
              "\"dropb\":%u,\"cap\":%u,\"ratio\":%d,\"need\":%d,\"bleen\":%d,\"capd\":%d,"
              // v32.36：灯效模式与飞控开关（fcctl=接不接管，fcled=飞控要亮还是要灭，
@@ -167,14 +171,6 @@ static void sendState(httpd_req_t* req) {
              //   txsum = 交给 DMA 的字节流校验和，txchg = 与上一帧不同的次数（静止时必须 0）；
              //   ramp = 灰阶自检，rep/rus = 每帧连发遍数 / 帧内复位时长
              "\"bdmax\":%d,\"bdn\":%d,\"txsum\":%u,\"txchg\":%u,\"ramp\":%d,\"rep\":%d,\"rus\":%d,"
-             // v32.40：判决质量四件套
-             //   bdraw = 沿用上一帧之前的原始位差（判得有多烂）
-             //   amb   = 落在临界带（离阈值 ±31ns）的位数 / held = 其中被改用上一帧的位数
-             //   sep   = 本帧 0/1 两簇之间空隙的宽度（ns），clu = 1 表示分得开、0 表示重叠
-             //   bdwf  = 本窗口真正解出过多少帧（=0 时上面那些位差/变化数字全是旧值，不作判据）
-             "\"bdraw\":%d,\"amb\":%d,\"held\":%d,\"sep\":%d,\"clu\":%d,\"bdwf\":%d,\"cal\":%d,"
-             // v32.42：判 0 / 判 1 的高电平均值 + 两簇中心（ns）
-             "\"h0\":%d,\"h1\":%d,\"c0\":%d,\"c1\":%d,"
              "\"hvmin\":%u,\"hvmax\":%u,\"gms\":%u}",
              webGetMode(), webGetColor(), webGetSpeed(), webGetBright(),
              webGetCalib(), STRIP_MAX_LEDS,
@@ -185,6 +181,7 @@ static void sendState(httpd_req_t* req) {
              bleUartState(), wifiCfgDnsOk(), (unsigned long)g_rxFrames,
              mspTcpDiag(), bleUartDiag(), wifiCfgBootInfo(),
              webGetFcOrder(), fcRxOrderName(), (unsigned)g_rxLedAtEnd, head,
+             front, hist,
              (unsigned)g_rxBad, (unsigned)g_rxFrag, (unsigned)g_rxClamp,
              (unsigned)g_rxGhost, (unsigned)g_rxMute,
              (unsigned)g_rxHiMinNs, (unsigned)g_rxHiMaxNs,
@@ -206,10 +203,6 @@ static void sendState(httpd_req_t* req) {
              webGetRxBitDiffMax(), webGetRxBitDiffN(),
              webGetTxSum(), webGetTxSumChg(), webGetRamp(),
              webGetTxRepeat(), webGetTxResetUs(),
-             webGetRxBitDiffRaw(), webGetRxAmbig(), webGetRxHeld(),
-             webGetRxSep(), webGetRxCluster(), webGetBdWindowFrames(),
-             webGetRxCal(),
-             webGetRxH0(), webGetRxH1(), webGetRxC0(), webGetRxC1(),
              (unsigned)g_rxHaveMin, (unsigned)g_rxHaveMax, (unsigned)g_rxGapMs);
     httpd_resp_set_hdr(req, "Content-Type", "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
