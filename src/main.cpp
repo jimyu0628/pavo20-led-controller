@@ -147,38 +147,39 @@ static int s_stripLen = STRIP_DEFAULT_LEDS;
 static bool s_fcActive = false;   // true=飞控正在接管显示（仅飞控模式）
 static bool s_fcBlanked = false;  // v32.35：已因信号丢失灭过灯（避免每秒重复清屏）
 static uint32_t s_lastFcMs = 0;   // 最后一次有效飞控帧时间（只认「已解出并上屏」的帧）
-// ---------- 1.0.02：两层解耦 —— 「显示什么」由模式决定，「亮不亮」由飞控 LEDLOW 决定 ----------
-// 【需求（用户澄清，修正 1.0.01 的极性错误）】
-//   ① 不接飞控：本板独立工作 —— 选好的模式 1~9 照常渲染，灯亮。
-//   ② 接入飞控后：飞控的 LEDLOW 开关是**所有模式的总开关** ——
-//        LEDLOW=false（允许亮）→ 照常显示当前模式的内容
-//                              （模式 0 显示飞控颜色、模式 1~9 显示本地灯效）
-//        LEDLOW=true （要求关）→ 一律全黑，不管当前是哪个模式
-//        没有飞控信号（没接线/断电）→ 按「允许亮」处理（= 需求 ①）
-// 【为什么不能拿「LED_STRIP 有没有颜色输出」当开关】（1.0.01 的错误）
-//   BF 在 LEDLOW=true 时**仍在发帧**，只是内容全黑（现场日志已证实：42 颗/20Hz/每位 300ns 全 0）。
-//   所以「有颜色输出」其实等于「LEDLOW 允许亮」。把它当「关」会让模式 1~9 整体反相：
-//   飞行员摁下关灯开关 → 本地灯效反而亮起来。
+// ---------- 1.0.03：开关判据换成「飞控在不在发数据」+ 空闲电平 ----------
+// 【需求】① 不接飞控 → 本板独立工作，模式 1~9 照常亮；
+//        ② 接飞控 → 飞控的 LEDLOW 是所有模式的总开关（LEDLOW 生效 → 一律全黑）。
+// 【现场事实（2026-11-04 21:00 实测，推翻了 1.0.01/1.0.02 的前提）】
+//   · BF 把 LEDLOW 设为 **启用（关灯）** → 线上**一个边沿都没有**（ESP 侧报「无飞控信号」）
+//   · BF 把 LEDLOW 设为 **禁用（允许亮）** → 线上**有帧**，但内容是全黑（飞控自己的 LED 内容问题）
+//   → 真正的规律是「LEDLOW 生效 = 飞控**停发**数据」，不是「发全黑帧」。
+//     拿全黑帧当关灯判据必然反相：它会把「允许亮、只是内容黑」误判成关灯。
+// 【判据（三态）】
+//   ① 有帧                        → LEDLOW 未生效 → 允许亮 → 显示当前模式
+//   ② 静默 ≥FC_LIVE_HOLD_MS，GPIO4=低 → 飞控在线上驱低、只是不发数据 → LEDLOW 生效 → 一律全黑
+//   ③ 静默 ≥FC_LIVE_HOLD_MS，GPIO4=高 → 没接飞控（输入上拉把线拉高）→ 允许亮 → 本地灯效独立跑
+//   GPIO4 上拉是硬件既成事实（见 fcInputInit 注释「未接飞控时 GPIO4 为高电平」），②③ 才分得开。
+//   帧的**内容**从此不参与开关判断，只归渲染层（模式 0 镜像）。
 // 实现要点：灯效模式不常开采集，而是每隔 FC_SNIFF_MS 开一个很短的窗口（FC_SNIFF_WIN_MS）
-//       抓一帧，只读「这一帧是不是全黑」——颜色/效果 100% 由本地渲染，飞控碰不到。
+//       抓一帧，只为「证明飞控在发数据」——颜色/效果 100% 由本地渲染，飞控碰不到。
 //       没信号时线上没有边沿，ISR 不会进来，空窗口不占 CPU；
 //       收到帧就立刻关窗，开销是每 400ms 里 1~2ms，SPI+DMA 输出不受影响。
 #define FC_SNIFF_MS       400u   // 灯效模式多久嗅探一次
 #define FC_SNIFF_WIN_MS    60u   // 一次嗅探最多开窗多久（BF 帧率 30~100Hz，一帧必到）
-#define FC_SNIFF_HOLD_MS 2000u   // 这么久没嗅到帧 = 飞控不在 → 按「允许亮」处理（本地灯效照跑）
-// 判「关 / 开」不对称，这是故意的：
-//   判「关」（LEDLOW 生效）要连续 FC_DARK_CONFIRM 次嗅探都是全黑（≈1.2 秒）—— 飞控自己的
-//     闪烁/呼吸会周期性发全黑帧，看单帧就跟着一起灭；
-//   判「开」只要一帧有颜色立即生效 —— 开灯不能拖。
-#define FC_DARK_CONFIRM     3u
+#define FC_LIVE_HOLD_MS  1200u   // 这么久没收到帧 = 飞控不在发数据 → 再看空闲电平判 ②/③
 static int  s_fcCtl     = 1;     // 1=听飞控 LEDLOW 这个总开关（默认开），0=完全不理飞控
-static bool s_ledLow    = false; // 飞控 LEDLOW 是否生效：true = 飞控要求关灯 → 本板一律全黑
-                                 // 开机先当 false：飞控还没发第一帧时不该黑着（也对应「没接飞控」）
-static uint8_t s_darkRun = 0;    // 连续几次嗅探都是全黑（判「关」要持续，判「开」要立即）
+static bool s_ledLow    = false; // 飞控 LEDLOW 是否生效：true = 一律全黑（判据见上面的 ②）
+                                 // 开机先当 false：还没确认「飞控在、且不发数据」之前不该黑着
 static bool s_fxDimmed  = false; // 上一次输出是「因 LEDLOW 全灭」（只为少刷几帧）
-static uint32_t s_ledLowMs = 0;  // 最后一次从飞控读到 LEDLOW 状态的时刻（超时 = 飞控不在）
+static uint32_t s_ledLowMs = 0;  // 最后一次收到飞控帧的时刻
 static uint32_t s_sniffNextMs  = 0; // 下次开嗅探窗的时刻
 static uint32_t s_sniffUntilMs = 0; // 本次嗅探窗的关闭时刻（0=窗口没开）
+// 1.0.03：空闲电平采样（分辨 ②/③）。每 100ms 采一次，连续 3 次同向才算数。
+static uint32_t s_lineNextMs = 0;
+static uint8_t  s_lineHiRun  = 0;  // 连续「高」的采样次数
+static uint8_t  s_lineLoRun  = 0;  // 连续「低」的采样次数
+static bool     s_lineHigh   = true; // 线上空闲电平：true=高（未接飞控）false=低（飞控在线）
 // ---------- v32.37：单颗跳变抑制 ----------
 // 现场「BF 纯红时各个灯随机亮/灭」在软件侧只剩一个来源：某一帧里某几个位判错，
 // 那颗灯的颜色整颗变了（红 → 黑，或红 → 暗红）。特征是**孤立**：
@@ -316,29 +317,11 @@ static int currentRatio() {
 // 飞控实际灯数：取历史最大值。ISR 进入时帧头那一位必然采不到（中断延迟），
 // 所以单帧解出的灯数偶尔会比真实值少 1~2 颗；用峰值当基准，缺的尾部沿用
 // 最后一颗的颜色，避免灯带末端出现一小段黑。
-// v32.36：判断飞控这一帧是不是「全黑」= 飞控此刻要求关灯。
-// 用和显示同一套暗切阈值（FC_DARK_CUT），免得飞控暗区 0x01~0x08 被当成「亮」。
-// 注意只看飞控**发出来的**那几颗，本板多余的部分不存在这个问题。
-static bool fcFrameAllDark(const FcFrame& f) {
-    if (f.count <= 0) return true;
-    for (int i = 0; i < f.count; i++) {
-        const RGB& c = f.leds[i];
-        if (c.r > FC_DARK_CUT || c.g > FC_DARK_CUT || c.b > FC_DARK_CUT) return false;
-    }
-    return true;
-}
-// 1.0.02：根据一帧飞控数据更新「飞控的 LEDLOW 总开关是开还是关」。
-//   判「关」（LEDLOW 生效）：连续 FC_DARK_CONFIRM 次全黑（≈1.2 秒）—— 飞控自己的闪烁/呼吸
-//         会周期性发全黑帧，只认单帧就跟它一起灭；
-//   判「开」：一帧有颜色立刻生效，不拖延（开灯不能拖）。
-static void noteFcLedState(const FcFrame& f) {
-    if (fcFrameAllDark(f)) {
-        if (s_darkRun < FC_DARK_CONFIRM) s_darkRun++;
-        if (s_darkRun >= FC_DARK_CONFIRM) s_ledLow = true;
-    } else {
-        s_darkRun = 0;
-        s_ledLow = false;
-    }
+// 1.0.03：收到一帧 = 飞控正在发数据 = LEDLOW 没生效 → 允许亮。
+//   帧的**内容**不再参与开关判断（BF 在「允许亮但内容全黑」时也发全黑帧，内容分不出来），
+//   关灯只由「停发 + 线上仍被驱低」判定，见主循环里那一段三态判断。
+static void noteFcLedState(const FcFrame&) {
+    s_ledLow = false;
 }
 static int s_fcPeak = 0;
 static uint8_t s_peakLowRun = 0;   // v32.30：连续「本帧比峰值少」的帧数
@@ -547,7 +530,9 @@ int webGetBleAdv() { return s_bleAdv; }       // v32.32：BLE 广播开关 0/1
 // fclive=最近有没有从飞控读到状态（0 就是没信号，此时按「允许亮」处理）。
 int webGetFcCtl()  { return s_fcCtl; }
 int webGetFcLed()  { return s_ledLow ? 0 : 1; }
-int webGetFcLive() { return ((nowMs() - s_ledLowMs) <= FC_SNIFF_HOLD_MS) ? 1 : 0; }
+int webGetFcLive() { return ((nowMs() - s_ledLowMs) <= FC_LIVE_HOLD_MS) ? 1 : 0; }
+// 1.0.03：空闲电平 —— 1=线高（未接飞控）0=线低（飞控在线、只是没在发数据）
+int webGetFcLine() { return s_lineHigh ? 1 : 0; }
 // v32.37：单颗跳变抑制。gfix=开关；diff=本帧与上一帧不同的颗数；
 // isol=本帧被判成「孤立跳变」而没显示出去的颗数。
 //   纯红静止时 diff 和 isol 都应该接近 0 —— 这两个数一旦长期不为 0 且大幅波动，
@@ -664,19 +649,18 @@ void webSetBleAdv(int v) {
     logMsg("[BLE] 广播开关 = %s\n", on ? "开（手机可搜到）" : "关（不影响灯带与 WiFi 调参）");
 }
 
-// 1.0.02：飞控 LEDLOW 是否作为「所有模式的总开关」。开着时每 400ms 嗅探一帧，只读全黑/非全黑。
+// 1.0.03：飞控 LEDLOW 是否作为「所有模式的总开关」。开着时每 400ms 嗅探，只判「还有没有帧」。
 void webSetFcCtl(int v) {
     int on = v ? 1 : 0;
     if (on == s_fcCtl) return;
     s_fcCtl = on;
     if (!on) {
         s_ledLow = false;     // 关掉总开关：一律当「允许亮」→ 当前模式照常显示
-        s_darkRun  = 0;
         s_sniffUntilMs = 0;      // 也不再开嗅探窗
     }
     savePrefs();
     logMsg("[FC ] 飞控 LEDLOW 总开关 = %s\n",
-           on ? "接管（LEDLOW=true 时所有模式一律灭）" : "不接管（模式 1~9 一直亮）");
+           on ? "接管（LEDLOW 生效时所有模式一律灭）" : "不接管（模式 1~9 一直亮）");
 }
 
 // 网页设置 LED 数量（等价于按键标定：只记总数，红蓝按比例自动分配）
@@ -967,17 +951,29 @@ extern "C" void app_main(void) {
                 noteFcLedState(frame);
                 s_ledLowMs = now;
             } else if (s_fcCtl) {
-                // 1.0.01：灯效模式只读飞控 LED_STRIP 的「有/无输出」。
-                // 颜色/效果一概不取，仍然是本地 9 种灯效自己渲染。
+                // 1.0.03：灯效模式只关心「飞控还在不在发数据」，内容一概不取。
                 noteFcLedState(frame);
                 s_ledLowMs = now;
             }
         }
-        // 1.0.02：2 秒没从飞控读到状态 = 飞控不在（没接/断电）→ 按「允许亮」处理 →
-        // 本地灯效照跑。这就是需求 ①：不接飞控时本板独立工作。
-        if (s_mode != 0 && !s_calibrating && (now - s_ledLowMs) > FC_SNIFF_HOLD_MS) {
-            s_ledLow = false;
-            s_darkRun = 0;             // 没信号了，连续全黑计数作废
+        // 1.0.03：空闲电平采样 —— 每 100ms 读一次 GPIO4，连续 3 次同向才更新。
+        //   WS2812 帧与帧之间线是低（reset 低电平一直保持），所以「飞控在线」时恒读到低；
+        //   线被拔掉/飞控没电时输入上拉把线拉高，读到高。这就是 ②③ 的区分依据。
+        if ((int32_t)(now - s_lineNextMs) >= 0) {
+            s_lineNextMs = now + 100;
+            if (fcRxLineHigh()) { if (s_lineHiRun < 3) s_lineHiRun++; s_lineLoRun = 0; }
+            else                { if (s_lineLoRun < 3) s_lineLoRun++; s_lineHiRun = 0; }
+            if (s_lineHiRun >= 3)      s_lineHigh = true;
+            else if (s_lineLoRun >= 3) s_lineHigh = false;
+        }
+        // 1.0.03【三态判断，这是「LEDLOW 总开关」的全部实现】
+        //   ① 有帧（静默时长 ≤ FC_LIVE_HOLD_MS）      → LEDLOW 未生效 → 允许亮（s_ledLow=false）
+        //   ② 静默超时 + GPIO4=低（飞控仍把线驱低）   → 飞控在、只是停发数据 = LEDLOW 生效 → 全黑
+        //   ③ 静默超时 + GPIO4=高（上拉拉高，线悬空） → 没接飞控 → 允许亮（需求 ①，独立工作）
+        // 只对模式 1~9 有意义：模式 0 本来就是「飞控发什么显示什么」，静默时由 s_fcActive 超时清屏。
+        if (s_mode != 0 && !s_calibrating) {
+            bool silent = (int32_t)(now - s_ledLowMs) > (int32_t)FC_LIVE_HOLD_MS;
+            s_ledLow = silent && !s_lineHigh;   // ②：静默且线仍被驱低 = 真被关灯
         }
         // 2.5) 不在飞控模式（或在标定）就别占着控制权：切走的那一刻立刻交还本地渲染，
         //      不必等 500ms 超时；顺手把帧计时回拨一拍，让灯效这一轮马上出图。

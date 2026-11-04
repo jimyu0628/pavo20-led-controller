@@ -1254,10 +1254,11 @@ function toggleBle(){
 }
 
 /* ================= 连接页：飞控 LEDLOW 总开关 ================= */
-/* 1.0.02：LEDLOW 是「所有模式的总开关」，与「飞控有没有在发颜色」无关——
-   LEDLOW=true（飞控发全黑帧）→ 一律全黑；LEDLOW=false → 显示当前模式的内容；
-   完全没有信号 → 按「允许亮」处理，本地灯效照跑（不接飞控也能独立用）。
-   fcctl=是否接管，fcled=灯允许亮(1)/被要求灭(0)，fclive=最近有没有读到飞控状态。 */
+/* 1.0.03：判据是「飞控还在不在发数据」+ 空闲电平，与帧内容无关——
+   有帧            → LEDLOW 未生效 → 允许亮，显示当前模式；
+   静默 + 线低      → 飞控在、只是停发 = LEDLOW 生效 → 一律全黑；
+   静默 + 线高      → 线悬空（输入上拉拉高）= 没接飞控 → 允许亮，本地灯效独立跑。
+   fcctl=是否接管，fcled=允许亮(1)/一律灭(0)，fclive=最近有没有帧，lnhi=空闲电平。 */
 function renderFcCtl(){
   var sw = $("fcCtlSw");
   if(sw) sw.classList.toggle("on", (st.fcctl|0) === 1);
@@ -1265,12 +1266,12 @@ function renderFcCtl(){
   if(!n) return;
   if((st.fcctl|0) !== 1){
     n.textContent = "不接管 · 模式 1~9 一直亮";
-  }else if((st.fclive|0) !== 1){
-    n.textContent = "无信号 · 按允许亮处理";
-  }else if((st.fcled|0) === 1){
-    n.textContent = "LEDLOW 关 · 允许亮";
+  }else if((st.fclive|0) === 1){
+    n.textContent = "飞控在发数据 · 允许亮";
+  }else if((st.lnhi|0) === 1){
+    n.textContent = "未接飞控 · 允许亮";
   }else{
-    n.textContent = "LEDLOW 开 · 一律灭";
+    n.textContent = "LEDLOW 生效 · 一律全黑";
   }
 }
 function toggleFcCtl(){
@@ -1283,7 +1284,7 @@ function toggleFcCtl(){
     var j = null;
     try{ j = JSON.parse(req.responseText); }catch(e){}
     if(j && typeof j.fcctl === "number"){
-      st.fcctl = j.fcctl; st.fcled = j.fcled; st.fclive = j.fclive;
+      st.fcctl = j.fcctl; st.fcled = j.fcled; st.fclive = j.fclive; st.lnhi = j.lnhi;
       renderFcCtl();
       toast(j.fcctl ? "已启用：LEDLOW 关灯时所有模式一律灭，没飞控则照常亮"
                     : "已关闭：模式 1~9 一直亮，不看飞控");
@@ -1422,6 +1423,7 @@ function absorb(j){
   if(typeof j.gfix === "number") st.gfix = j.gfix;
   if(typeof j.fcled === "number") st.fcled = j.fcled;
   if(typeof j.fclive === "number") st.fclive = j.fclive;
+  if(typeof j.lnhi === "number") st.lnhi = j.lnhi;
   if(typeof j.tst === "number") st.tst = j.tst;      // v32.38：冻结自检状态
   if(typeof j.ramp === "number") st.ramp = j.ramp;   // v32.39：灰阶阶梯自检状态
   renderBleSw();
@@ -1594,11 +1596,11 @@ function renderDev(j){
             "[FC  ] 变化 大幅 " + (j.odif|0) + " 颗（应为 0）· 微差 " + (j.omic|0) +
                      " 颗 · 最大差 " + (j.omax|0) + " · 抑制 " + (j.oiso|0) +
                      " · 开关 " + ((j.gfix|0) !== 0 ? "开" : "关（完全照收）") + "\n" +
-            // 1.0.02：飞控 LEDLOW 是所有模式的总开关（与「有没有在发颜色」无关）
+            // 1.0.03：开机就看这三态，一眼分辨「没接飞控」和「LEDLOW 把数据掐了」
             "[FC  ] 灯效模式 " + ((j.fcctl|0) !== 1 ? "不接管 · 模式 1~9 一直亮"
-                     : ((j.fclive|0) !== 1 ? "无飞控信号 · 按允许亮处理"
-                     : ((j.fcled|0) === 1 ? "LEDLOW 关 · 允许亮 · 显示当前模式"
-                                          : "LEDLOW 开 · 一律全黑"))) + "\n" +
+                     : ((j.fclive|0) === 1 ? "飞控在发数据 · 允许亮 · 显示当前模式"
+                     : ((j.lnhi|0) === 1 ? "未接飞控（线悬空）· 允许亮 · 本地灯效照跑"
+                                          : "飞控静默（线被驱低）· LEDLOW 生效 · 一律全黑"))) + "\n" +
             "[BOOT] " + (j.boot||"?") + "\n" +
             "[BOOT] 复位 " + rsn + lastSt;
   if(dbgOn && !logPaused) $("logbox").textContent = logText;

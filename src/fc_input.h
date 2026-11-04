@@ -36,6 +36,9 @@ bool pollFcInput(FcFrame* out);
 // 但开窗仍然要短（收到一帧立刻关），别让 ISR 长期占着 CPU。
 void fcRxSetActive(bool on);
 bool fcRxActive();
+// 1.0.03：GPIO4 当前电平。true = 高（未接飞控/线悬空，上拉拉高）；
+// false = 低（飞控在驱低，说明飞控在线、只是当前没在发数据）。
+bool fcRxLineHigh();
 
 // v32.29：把采集状态清干净（卡住不恢复时主循环会调它做自愈）
 void fcRxReset();

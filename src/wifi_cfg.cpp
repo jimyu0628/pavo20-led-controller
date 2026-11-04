@@ -158,9 +158,9 @@ static void sendState(httpd_req_t* req) {
              "\"df\":%u,\"dlms\":%u,"
              "\"bad\":%u,\"frag\":%u,\"clamp\":%u,\"ghost\":%u,\"mute\":%u,\"hmin\":%u,\"hmax\":%u,\"lomax\":%u,\"thr\":%u,"
              "\"dropb\":%u,\"cap\":%u,\"ratio\":%d,\"need\":%d,\"bleen\":%d,\"capd\":%d,"
-             // 1.0.02：飞控 LEDLOW 总开关（fcctl=接不接管，fcled=允许亮(1)/要求灭(0)，
-             // fclive=最近有没有读到飞控状态 —— 0 就是没信号，此时按「允许亮」处理）
-             "\"fcctl\":%d,\"fcled\":%d,\"fclive\":%d,"
+             // 1.0.03：飞控 LEDLOW 总开关（fcctl=接不接管，fcled=允许亮(1)/一律灭(0)，
+             // fclive=最近有没有读到帧，lnhi=空闲电平：1=线高(未接飞控) 0=线低(飞控在线但停发))
+             "\"fcctl\":%d,\"fcled\":%d,\"fclive\":%d,\"lnhi\":%d,"
              // v32.29：健康诊断
              "\"tx\":%d,\"txf\":%d,\"lpm\":%d,\"sil\":%d,\"rxs\":%d,"
              "\"bits\":%u,\"mis\":%u,\"spk\":%u,\"mrg\":%u,\"near\":%u,\"per\":%u,"
@@ -198,7 +198,7 @@ static void sendState(httpd_req_t* req) {
              (unsigned)g_rxDropBits, (unsigned)g_rxCapUs,
              webGetRatio(), webGetFcNeed(),
              webGetBleAdv(), webGetCapDrop(),
-             webGetFcCtl(), webGetFcLed(), webGetFcLive(),
+             webGetFcCtl(), webGetFcLed(), webGetFcLive(), webGetFcLine(),
              webGetTxRate(), webGetTxFail(), webGetLoopGap(),
              webGetFcSilent(), webGetRxReset(),
              (unsigned)g_rxBits, (unsigned)g_rxMisalign,

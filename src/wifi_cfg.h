@@ -61,7 +61,8 @@ int  webGetCapDrop();    // v32.32：采集窗超时关闭次数（涨=收不到
 //   嗅不到帧（超 2 秒）= 没飞控 → 常亮。fcctl=0 完全不理会飞控。
 int  webGetFcCtl();      // 是否启用接管 0/1
 int  webGetFcLed();      // 飞控当前要求：1=亮 0=灭
-int  webGetFcLive();     // 1=最近有从飞控读到状态（有信号）0=没信号（此时常亮）
+int  webGetFcLive();     // 1=最近收到过帧 0=静默（静默时再看 lnhi 决定是否关灯）
+int  webGetFcLine();     // 1.0.03：空闲电平 1=高（未接飞控）0=低（飞控在线、停发数据）
 void webSetFcCtl(int v); // 开/关接管，即时生效，断电记忆
 // v32.37：单颗跳变抑制 —— 纯色时「个别灯随机亮/灭」的输出端兜底。
 //   diff=本帧与上一帧不同的颗数，isol=被判成孤立跳变而沿用上一帧的颗数。

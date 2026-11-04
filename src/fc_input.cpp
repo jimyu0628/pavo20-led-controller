@@ -229,6 +229,11 @@ void fcRxBitDiffPeakClear() {
 void fcRxSetActive(bool on) { s_active = on; }
 bool fcRxActive() { return s_active; }
 
+// 1.0.03：读 GPIO4 的当前电平。输入常开上拉（fcInputInit 里配置），所以：
+//   未接飞控（线悬空）→ 高；飞控在驱低（空闲/被 LEDLOW 压住）→ 低。
+// 这是「没接飞控」和「接了但飞控不发数据」唯一可靠的区分手段。
+bool fcRxLineHigh() { return gpio_get_level(GPIO_NUM_4) != 0; }
+
 // ---------- 帧结束：对齐 → 发布 ----------
 static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
                                         uint16_t nGap, uint32_t perMax, bool abnormal) {
