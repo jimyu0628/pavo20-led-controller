@@ -137,6 +137,11 @@ static uint16_t          s_dbgN = 0;
 // v32.39e：按「每帧 1 码个数」给帧分桶（0=黑帧<32 · 1=中间 32~200 · 2=数据帧>200）。
 // 纯红时应几乎全是桶 2（42 颗 × 8 = 336）；若桶 0 也很多 = 帧在黑/数据之间交替。
 static volatile uint32_t g_rxFb[3];
+// v32.44：抓「飞控发颜色」的现行 —— 开机以来数据帧（≥32 个 1 码）的累计数，
+// 以及最近一次出现的时刻。若用户在 BF 里做了任何一次有效设置，这里立刻 +1；
+// 若一直是 0，则说明整个开机周期里飞控从没发过一行颜色数据，BF 侧保存链路没通。
+volatile uint32_t g_rxDataFrames = 0;
+volatile uint32_t g_rxLastDataMs = 0;
 
 // 判别阈值（cycle）：v32.29 起只用于「帧尾那一位」（它的低电平是帧间复位，
 // 不能拿高低比）。仍然按两簇均值的中点自适应，日志里当健康指标看。
@@ -545,6 +550,10 @@ cap_done:
         uint32_t ones = (uint32_t)s_h1N;
         g_rxFb[(ones < 32) ? 0 : ((ones <= 200) ? 1 : 2)] =
             (uint32_t)(g_rxFb[(ones < 32) ? 0 : ((ones <= 200) ? 1 : 2)] + 1);
+        if (ones >= 32) {                       // v32.44：抓到一帧有颜色的
+            g_rxDataFrames = (uint32_t)(g_rxDataFrames + 1);
+            g_rxLastDataMs = (uint32_t)(esp_timer_get_time() / 1000LL);
+        }
     }
     g_rxSpike = (uint32_t)(g_rxSpike + nSpike);
     g_rxMerge = (uint32_t)(g_rxMerge + nMerge);

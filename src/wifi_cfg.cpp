@@ -155,6 +155,7 @@ static void sendState(httpd_req_t* req) {
              "\"ble\":\"%s\",\"dns\":%d,\"fc\":%lu,\"msp\":\"%s\",\"bdiag\":\"%s\",\"boot\":\"%s\","
              "\"ford\":%d,\"fordn\":\"%s\",\"lend\":%u,\"head\":\"%s\",\"rxh\":\"%s\",\"hst\":\"%s\","
              "\"hwin\":\"%s\",\"fb\":\"%s\",\"whs\":\"%s\","
+             "\"df\":%u,\"dlms\":%u,"
              "\"bad\":%u,\"frag\":%u,\"clamp\":%u,\"ghost\":%u,\"mute\":%u,\"hmin\":%u,\"hmax\":%u,\"lomax\":%u,\"thr\":%u,"
              "\"dropb\":%u,\"cap\":%u,\"ratio\":%d,\"need\":%d,\"bleen\":%d,\"capd\":%d,"
              // v32.36：灯效模式与飞控开关（fcctl=接不接管，fcled=飞控要亮还是要灭，
@@ -189,6 +190,7 @@ static void sendState(httpd_req_t* req) {
              mspTcpDiag(), bleUartDiag(), wifiCfgBootInfo(),
              webGetFcOrder(), fcRxOrderName(), (unsigned)g_rxLedAtEnd, head,
              front, hist, hwin, fbs, wrle,
+             (unsigned)g_rxDataFrames, (unsigned)g_rxLastDataMs,
              (unsigned)g_rxBad, (unsigned)g_rxFrag, (unsigned)g_rxClamp,
              (unsigned)g_rxGhost, (unsigned)g_rxMute,
              (unsigned)g_rxHiMinNs, (unsigned)g_rxHiMaxNs,

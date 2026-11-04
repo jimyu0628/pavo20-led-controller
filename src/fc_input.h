@@ -94,6 +94,10 @@ extern volatile uint32_t g_rxGap;      // v32.33：最近一帧的「断流位�
 extern volatile uint32_t g_rxHaveMin;
 extern volatile uint32_t g_rxHaveMax;
 extern volatile uint32_t g_rxGapMs;
+// v32.44：开机以来数据帧（≥32 个 1 码）累计数 / 最近一次出现的时刻（ms，开机起算）。
+// 判断「飞控到底有没有发过颜色」的硬指标：整个开机周期里一直是 0 = 飞控从没发过颜色。
+extern volatile uint32_t g_rxDataFrames;
+extern volatile uint32_t g_rxLastDataMs;
 // v32.38：与上一帧相比、按帧尾对齐后**不同的位数**。
 //   这是「解码到底稳不稳」唯一能自证的指标：飞控发同一帧（纯色静止）时它必须是 0。
 //   不是 0（哪怕只有 5~20 位）= ISR 把某些位判反了 —— 一位判反就是某颗灯某个通道
