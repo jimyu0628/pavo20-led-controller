@@ -163,7 +163,7 @@ static void sendState(httpd_req_t* req) {
              "\"fcctl\":%d,\"fcled\":%d,\"fclive\":%d,\"lnhi\":%d,"
              // 1.0.04：本帧结论量 —— ones=1 码个数（0=飞控在发全黑帧）
              //   h0/h1 = 判 0 / 判 1 的高电平均值（ns），两者的距离决定阈值放得对不对
-             "\"ones\":%u,\"h0\":%u,\"h1\":%u,"
+             "\"ones\":%u,\"onest\":%u,\"h0\":%u,\"h1\":%u,"
              // v32.29：健康诊断
              "\"tx\":%d,\"txf\":%d,\"lpm\":%d,\"sil\":%d,\"rxs\":%d,"
              "\"bits\":%u,\"mis\":%u,\"spk\":%u,\"mrg\":%u,\"near\":%u,\"per\":%u,"
@@ -202,7 +202,7 @@ static void sendState(httpd_req_t* req) {
              webGetRatio(), webGetFcNeed(),
              webGetBleAdv(), webGetCapDrop(),
              webGetFcCtl(), webGetFcLed(), webGetFcLive(), webGetFcLine(),
-             (unsigned)g_rxOnes, (unsigned)g_rxH0Ns, (unsigned)g_rxH1Ns,
+             (unsigned)g_rxOnes, (unsigned)g_rxOnesThr, (unsigned)g_rxH0Ns, (unsigned)g_rxH1Ns,
              webGetTxRate(), webGetTxFail(), webGetLoopGap(),
              webGetFcSilent(), webGetRxReset(),
              (unsigned)g_rxBits, (unsigned)g_rxMisalign,

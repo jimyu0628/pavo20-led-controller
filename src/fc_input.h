@@ -127,6 +127,10 @@ extern volatile uint16_t g_rxGapMaxNs; // v32.33：最近一帧最长的一位�
 //   g_rxH0Ns/g_rxH1Ns —— 本帧判 0 / 判 1 的高电平均值。两者的差就是「两簇分得多开」，
 //               也是阈值该放哪儿、放得对不对的唯一凭据。
 extern volatile uint32_t g_rxOnes;
+// 1.0.05：同一帧「按阈值判」的 1 码个数，只作对照。
+//   g_rxOnes（占空比判）与它不一致 = 阈值偏了；g_rxOnes 也为 0 且这个数很大 =
+//   阈值把整帧判成 0 了（正是 v32.40~1.0.04 全黑的那条路）。
+extern volatile uint32_t g_rxOnesThr;
 extern volatile uint16_t g_rxH0Ns;
 extern volatile uint16_t g_rxH1Ns;
 extern volatile uint16_t g_rxPeriodNs; // v32.29：实测位周期（ns）

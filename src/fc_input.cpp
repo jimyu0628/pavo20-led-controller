@@ -152,12 +152,14 @@ static volatile uint32_t s_periodCyc = FC_PERIOD_NOM;
 
 // 1.0.04：本帧「判 0 / 判 1」的高电平均值 + 1 码个数（网页日志直接给结论用）
 volatile uint32_t g_rxOnes = 0;     // 本帧 1 码个数（= 0 就是全黑帧）
+volatile uint32_t g_rxOnesThr = 0;  // 1.0.05：同一帧「按阈值判」的 1 码个数（对照用）
 volatile uint16_t g_rxH0Ns = 0;     // 本帧判为 0 的高电平均值（ns）
 volatile uint16_t g_rxH1Ns = 0;     // 本帧判为 1 的高电平均值（ns，无 1 码时为 0）
 
 // 本帧统计
 static volatile uint32_t s_fHiMin, s_fHiMax, s_fLoMax;
 static volatile uint32_t s_h0Sum, s_h0N, s_h1Sum, s_h1N;
+static volatile uint32_t s_h1ThrN;  // 1.0.05：本帧按阈值判为 1 的位数（旁证）
 static volatile uint32_t s_pSum, s_pN;
 
 // ---- 通道顺序（v32.23）----
@@ -377,6 +379,7 @@ static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
     //   1 码 0 个 → 飞控真的在发全黑帧（内容问题，不是判据问题）；
     //   1 码有几百个 → 帧是彩色的，画面上却全黑，那就是映射/输出侧。
     g_rxOnes = (uint32_t)s_h1N;
+    g_rxOnesThr = (uint32_t)s_h1ThrN;
     g_rxH0Ns = s_h0N ? (uint16_t)CYC_TO_NS(s_h0Sum / s_h0N) : 0;
     g_rxH1Ns = s_h1N ? (uint16_t)CYC_TO_NS(s_h1Sum / s_h1N) : 0;
 
@@ -489,7 +492,7 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
     s_fHiMin = 0xFFFFFFFFu;
     s_fHiMax = 0;
     s_fLoMax = 0;
-    s_h0Sum = 0; s_h0N = 0; s_h1Sum = 0; s_h1N = 0;
+    s_h0Sum = 0; s_h0N = 0; s_h1Sum = 0; s_h1N = 0; s_h1ThrN = 0;
     s_pSum = 0; s_pN = 0;
     s_dbgN = 0;                              // v32.39e：本帧位宽采样从头来
     memset(s_hist, 0, sizeof(s_hist));      // v32.43 诊断：本帧高位直方图
@@ -567,20 +570,32 @@ static void IRAM_ATTR fcRiseIsr(void* arg) {
             //               而且两簇均值都出自同一套测量，系统偏差自动抵消。
             //     · byDuty：高 > 低。标准 WS2812 判法，不需要任何先验，冷启动用它。
             //   两者一致直接采信；不一致时信 byThr，并记一次真正的「临界位」。
+            // ---- 1.0.05：判 0/1 **只信占空比**（h > lo），阈值退出判决 ----
+            // 【为什么退回占空比】
+            //   现场事实：v32.39 用「高 vs 低」能出正确红色，而从 v32.40 起每一版都
+            //   只是改了**阈值怎么算**（空隙法 / 位置守卫 / 2 均值 / 42% / 45% 周期 /
+            //   1.0.04 的直方图落空区间），然后全黑。也就是说：这台飞控上占空比判据
+            //   本来就是对的，**出问题的每一次都是阈值**。
+            //   阈值有个致命性质：它一旦偏高，全帧 1 码都被判成 0 → 本帧只剩 0 码簇
+            //   → 下一帧的统计又只看到 0 码簇 → 阈值更高。这是个正反馈，自我锁死。
+            //   占空比没有这个性质：每一位只看自己的高和低，彼此无关，不存在反馈。
+            //   而且它是 WS2812 的物理定义（0 码 T0H<T0L、1 码 T1H>T1L），
+            //   两个边沿共用同一套测量偏差，比较时自动抵消。
+            //   唯一例外是帧尾那一位：它的「低」是帧间 reset，必须用阈值。
             bool one;
+            bool byDuty = (h > lo);
             if (tail) {
-                // 帧尾这一位的低电平是帧间复位，不能用占空比，只能看阈值
-                one = (h > s_thrCyc);
+                one = (h > s_thrCyc);          // 帧尾：低电平是 reset，只能看阈值
             } else {
-                bool byDuty = (h > lo);
-                bool byThr  = (h > s_thrCyc);
-                if (!s_cal) {          // 还没校准：没有可信阈值，用占空比
-                    one = byDuty;
-                } else {
-                    one = byThr;
-                    if (byDuty != byThr) nNear++;   // 两判据打架 = 真临界位
+                one = byDuty;
+                if (s_cal) {
+                    // 阈值只当旁证留下来（日志里的「临界位」），不再决定任何一位。
+                    if (byDuty != (h > s_thrCyc)) nNear++;
                 }
             }
+            // 1.0.05：另存一份「按阈值判」的 1 码数，只用于诊断对照。
+            //   两者一起打日志，一眼就能看出是「判据」问题还是「信号」问题。
+            if (h > s_thrCyc) s_h1ThrN++;
             if (cnt < FC_MAX_BITS) bp[cnt] = (uint8_t)one;
             cnt++;
             if ((h >> FC_HIST_SHIFT) < FC_HIST_BINS) {   // v32.43 诊断
@@ -722,42 +737,57 @@ bool pollFcInput(FcFrame* out) {
     s_frameReady = false;
     if (cnt < 24) return false;
 
-    // 帧头丢掉的 bit 数 = cnt % 24，丢掉它们让分组终点正好落在帧尾。
-    // 飞控发 N 颗、我们丢了前 k 位，cnt = 24N-k，所以 cnt%24 = 24-(k%24) 就是
-    // 「飞控第 0 颗没被采全的那一小段」的长度，正好该扔。
+    // 帧头丢掉的 bit 数 = cnt % 24，让分组终点正好落在帧尾。
+    // 飞控发 N 颗、我们丢了前 k 位，cnt = 24N-k，所以 cnt%24 = 24-k 就是
+    // 「飞控第 0 颗没被采全的那一小段」的长度。
+    // 1.0.05【这正是「BF 设 16 颗、灯带只亮 15 颗」的唯一原因】
+    //   旧代码把这段残位**整段扔掉**，于是第 0 颗整颗消失：cnt=384-2=382，
+    //   start=22，扔 22 位 → 只剩 360 位 = 正好 15 颗。
+    //   可那 22 位本来就是第 0 颗的**低 22 位**（缺的只是最高 2 位），
+    //   左移补零就能还原 —— 红色（GRB 里 G=0x00）更是分毫不差，
+    //   因为缺的最高位本来就在 G 通道 0 值的最上面。
+    //   现在：start>0 时把残位补齐当成第 0 颗交出去，颗数就对了。
     uint16_t start = (uint16_t)(cnt % 24);
     if (start >= cnt) return false;
     const uint8_t* base = s_bits[p];
     const uint8_t* m = s_orderMap[(s_rxOrder < 6) ? s_rxOrder : 0];
     int n = (int)((cnt - start) / 24);
-    if (n > FC_MAX_LEDS) n = FC_MAX_LEDS;
+    int cap = (start > 0) ? (FC_MAX_LEDS - 1) : FC_MAX_LEDS;
+    if (n > cap) n = cap;
 
-    // v32.31【竞态】双缓冲只有 2 块：发布后 s_wr 会翻到我们正在读的这一块，
-    // 下一次采集（1.3ms 内）就会边采边写，我们读到的就是半新半旧的乱码 ——
-    // 表现为「颜色乱跳 / 偶尔全黑」。取帧期间短关中断（约 5~10µs，
-    // 远小于 RMT 80µs 的续填周期），读完再放开。
+    // v32.31【竞态】三缓冲 + 取帧期间短关中断（约 5~10µs），读完再放开。
     portENTER_CRITICAL(&s_capMux);
+    int outN = 0;
+    if (start > 0) {
+        uint32_t v = 0;
+        for (uint16_t b = 0; b < start; b++) v = (v << 1) | (uint32_t)base[b];
+        v <<= (24u - start);
+        uint8_t raw[3] = { (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
+        out->leds[0].r = raw[m[0]];
+        out->leds[0].g = raw[m[1]];
+        out->leds[0].b = raw[m[2]];
+        outN = 1;
+    }
     for (int i = 0; i < n; i++) {
         uint8_t raw[3];
         fcGetLed(base, start, i, raw);
-        out->leds[i].r = raw[m[0]];
-        out->leds[i].g = raw[m[1]];
-        out->leds[i].b = raw[m[2]];
+        out->leds[outN + i].r = raw[m[0]];
+        out->leds[outN + i].g = raw[m[1]];
+        out->leds[outN + i].b = raw[m[2]];
     }
     // v32.37：拷贝完再对一次「块号 + 位数」。三缓冲理论上已不会变，
     // 但这里几乎零成本，是「半新半旧帧」最后一道闸。
     bool ok = (p == s_pub) && (cnt == s_nbits[p]);
     portEXIT_CRITICAL(&s_capMux);
 
-    // v32.37【删掉「帧头补一颗」】
+    // v32.37【删掉「帧头补一颗 = 复制第 1 颗」】
     //   旧代码在 start>0 时把整帧右移一颗、再把第 0 颗复制成第 1 颗。可
     //   mapFcToStrip 里已经有 `off = 峰值 - 本帧` 做同样的补偿 —— 两处都补，
-    //   等于补了两次：图案整体反向平移一颗，而且「有补 / 没补」随 cnt%24 在
-    //   两帧之间来回切，灯带就在 0/1 颗之间抽动。这就是「随机亮」的另一半来源。
-    //   现在统一由 off 处理，这里只交出真实解出的颗数。
+    //   等于补了两次：图案整体反向平移一颗。
+    //   1.0.05 的补法是**用真实残位还原**，不是复制邻居，所以不会重复补偿。
     if (!ok) return false;
 
-    out->count = n;
+    out->count = outN + n;
     // v32.37：帧间隔。飞控连续两帧的正常间隔是 20~50ms；如果这个数掉到 1~2ms，
     // 说明「两帧被当成一帧采」（帧间低电平没超过帧尾判据）—— 那种帧前后半截来自
     // 不同时刻，亮起来就是一半对一半乱。
@@ -767,11 +797,11 @@ bool pollFcInput(FcFrame* out) {
         if (s_lastUs > 0 && nowUs > s_lastUs) g_rxGapMs = (uint32_t)((nowUs - s_lastUs) / 1000);
         s_lastUs = nowUs;
     }
-    if (n > 0) {
+    if (out->count > 0) {
         g_rxFrames = (uint32_t)(g_rxFrames + 1);
-        g_rxLastLeds = (uint32_t)n;
+        g_rxLastLeds = (uint32_t)out->count;
     }
-    return n > 0;
+    return out->count > 0;
 }
 
 // ---------- 诊断：把最近一帧**帧尾**几颗灯的原始字节打成十六进制 ----------
