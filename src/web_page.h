@@ -531,7 +531,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
     <div class="kv"><span class="k">LED 数据帧</span><span class="v" id="fcFrames">—</span></div>
     <div class="kv"><span class="k">灯色字节顺序</span><span class="v"><button class="ordbtn" id="fcOrder" type="button">—</button></span></div>
     <div class="kv" id="fcCtlRow" style="cursor:pointer">
-      <span class="k">灯效模式听飞控开关</span>
+      <span class="k">灯效模式看 LED_STRIP 开关</span>
       <span class="v"><span class="switch ios" id="fcCtlSw" role="switch" aria-checked="true"></span></span>
     </div>
     <div class="kv"><span class="k">飞控 LED 状态</span><span class="v" id="fcLedNow">—</span></div>
@@ -1253,23 +1253,24 @@ function toggleBle(){
   req.send("bleen=" + on);
 }
 
-/* ================= 连接页：灯效模式听飞控开关 ================= */
-/* v32.36：9 个本地灯效在「没飞控」时保持常亮；接上飞控后亮/灭跟着飞控走
-   （飞控发全黑帧 = 它把 LED 关掉了，这边跟着灭；颜色仍是本地灯效）。
-   fcctl=是否接管，fcled=飞控要亮(1)/灭(0)，fclive=最近有没有读到飞控状态。 */
+/* ================= 连接页：灯效模式看 LED_STRIP 开关 ================= */
+/* 1.0.01：9 个本地灯效按飞控 LED_STRIP 的「有/无输出」反相关——
+   LED_STRIP 有颜色输出（BF 的 LEDLOW=false）→ 本地灯效关闭；
+   全黑帧（LEDLOW=true）或完全没有信号 → 本地灯效开启。
+   fcctl=是否接管，fcled=LED_STRIP 有输出(1)/无输出(0)，fclive=最近有没有读到飞控状态。 */
 function renderFcCtl(){
   var sw = $("fcCtlSw");
   if(sw) sw.classList.toggle("on", (st.fcctl|0) === 1);
   var n = $("fcLedNow");
   if(!n) return;
   if((st.fcctl|0) !== 1){
-    n.textContent = "不接管 · 灯效一直亮";
+    n.textContent = "不接管 · 本地灯效一直亮";
   }else if((st.fclive|0) !== 1){
-    n.textContent = "无飞控信号 · 常亮";
+    n.textContent = "无信号 · 本地灯效开启";
   }else if((st.fcled|0) === 1){
-    n.textContent = "飞控要求：亮";
+    n.textContent = "有输出 · 本地灯效关闭";
   }else{
-    n.textContent = "飞控要求：灭";
+    n.textContent = "无输出 · 本地灯效开启";
   }
 }
 function toggleFcCtl(){
@@ -1593,11 +1594,11 @@ function renderDev(j){
             "[FC  ] 变化 大幅 " + (j.odif|0) + " 颗（应为 0）· 微差 " + (j.omic|0) +
                      " 颗 · 最大差 " + (j.omax|0) + " · 抑制 " + (j.oiso|0) +
                      " · 开关 " + ((j.gfix|0) !== 0 ? "开" : "关（完全照收）") + "\n" +
-            // v32.36：本地 9 个灯效现在会看飞控的「开关」——这一行专门说清楚现状，
-            // 不然「灯效突然灭了」会让人以为又出 bug。
-            "[FC  ] 灯效模式 " + ((j.fcctl|0) !== 1 ? "不接管（一直亮）"
-                     : ((j.fclive|0) !== 1 ? "无飞控信号 · 常亮"
-                     : ((j.fcled|0) === 1 ? "飞控要求亮" : "飞控要求灭（跟着灭）"))) + "\n" +
+            // 1.0.01：本地 9 个灯效跟随 LED_STRIP 的「有/无输出」（有输出→关本地，无输出→开本地）
+            "[FC  ] 灯效模式 " + ((j.fcctl|0) !== 1 ? "不接管（本地灯效一直亮）"
+                     : ((j.fclive|0) !== 1 ? "无飞控信号 · 本地灯效开启"
+                     : ((j.fcled|0) === 1 ? "LED_STRIP 有输出 · 本地灯效关闭"
+                                          : "LED_STRIP 无输出 · 本地灯效开启"))) + "\n" +
             "[BOOT] " + (j.boot||"?") + "\n" +
             "[BOOT] 复位 " + rsn + lastSt;
   if(dbgOn && !logPaused) $("logbox").textContent = logText;
@@ -1764,7 +1765,7 @@ function toast(t){
 var bleRow = $("bleRow");
 if(bleRow) bleRow.addEventListener("click", toggleBle);
 
-/* v32.36：连接页 —— 灯效模式听飞控开关（点整行都能切） */
+/* 1.0.01：连接页 —— 灯效模式看 LED_STRIP 开关（点整行都能切） */
 var fcCtlRow = $("fcCtlRow");
 if(fcCtlRow) fcCtlRow.addEventListener("click", toggleFcCtl);
 var gfixRow = $("gfixRow");
