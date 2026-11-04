@@ -121,6 +121,14 @@ extern volatile uint32_t g_rxBitDiffN;
 // 由日志读取后清零（峰值统计窗口复位）
 void fcRxBitDiffPeakClear();
 extern volatile uint16_t g_rxGapMaxNs; // v32.33：最近一帧最长的一位时长（正常 = 位周期）
+// 1.0.04【一句话定性用的三个量】
+//   g_rxOnes —— 本帧 1 码个数。0 = 飞控发的就是全黑帧（内容问题，不是判据问题）；
+//               几百个 = 帧是彩色的却显示全黑 → 问题在映射/输出侧。
+//   g_rxH0Ns/g_rxH1Ns —— 本帧判 0 / 判 1 的高电平均值。两者的差就是「两簇分得多开」，
+//               也是阈值该放哪儿、放得对不对的唯一凭据。
+extern volatile uint32_t g_rxOnes;
+extern volatile uint16_t g_rxH0Ns;
+extern volatile uint16_t g_rxH1Ns;
 extern volatile uint16_t g_rxPeriodNs; // v32.29：实测位周期（ns）
 extern volatile uint16_t g_rxHiMinNs;  // 最短高位（ns）
 extern volatile uint16_t g_rxHiMaxNs;  // 最长高位（ns）

@@ -132,7 +132,7 @@ static void sendState(httpd_req_t* req) {
     // v32.33：改 static。这条串已经 800 字节上下，放在栈上要占 httpd 任务
     // 默认 4KB 栈的 1/4，再叠 snprintf 内部开销，是「偶发重启」的可疑点之一。
     // httpd 是单线程串行处理，static 不会有并发问题。
-    static char buf[1900];
+    static char buf[2048];
     // v32.27：把最近一帧前 4 颗灯的「线路原始字节」也吐给网页（形如 00FF00 00FF00 …）。
     // 飞控设成纯红时：原始字节里哪个位置是 FF，就说明字节序是哪个 —— 排颜色问题时
     // 不用猜、也不用插 USB 看串口，网页日志里直接能对。
@@ -161,6 +161,9 @@ static void sendState(httpd_req_t* req) {
              // 1.0.03：飞控 LEDLOW 总开关（fcctl=接不接管，fcled=允许亮(1)/一律灭(0)，
              // fclive=最近有没有读到帧，lnhi=空闲电平：1=线高(未接飞控) 0=线低(飞控在线但停发))
              "\"fcctl\":%d,\"fcled\":%d,\"fclive\":%d,\"lnhi\":%d,"
+             // 1.0.04：本帧结论量 —— ones=1 码个数（0=飞控在发全黑帧）
+             //   h0/h1 = 判 0 / 判 1 的高电平均值（ns），两者的距离决定阈值放得对不对
+             "\"ones\":%u,\"h0\":%u,\"h1\":%u,"
              // v32.29：健康诊断
              "\"tx\":%d,\"txf\":%d,\"lpm\":%d,\"sil\":%d,\"rxs\":%d,"
              "\"bits\":%u,\"mis\":%u,\"spk\":%u,\"mrg\":%u,\"near\":%u,\"per\":%u,"
@@ -199,6 +202,7 @@ static void sendState(httpd_req_t* req) {
              webGetRatio(), webGetFcNeed(),
              webGetBleAdv(), webGetCapDrop(),
              webGetFcCtl(), webGetFcLed(), webGetFcLive(), webGetFcLine(),
+             (unsigned)g_rxOnes, (unsigned)g_rxH0Ns, (unsigned)g_rxH1Ns,
              webGetTxRate(), webGetTxFail(), webGetLoopGap(),
              webGetFcSilent(), webGetRxReset(),
              (unsigned)g_rxBits, (unsigned)g_rxMisalign,

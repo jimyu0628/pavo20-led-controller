@@ -150,6 +150,11 @@ static volatile uint8_t  s_cal = 0;
 // 位周期估计（cycle），按接受位的 (高+低) 均值平滑跟随
 static volatile uint32_t s_periodCyc = FC_PERIOD_NOM;
 
+// 1.0.04：本帧「判 0 / 判 1」的高电平均值 + 1 码个数（网页日志直接给结论用）
+volatile uint32_t g_rxOnes = 0;     // 本帧 1 码个数（= 0 就是全黑帧）
+volatile uint16_t g_rxH0Ns = 0;     // 本帧判为 0 的高电平均值（ns）
+volatile uint16_t g_rxH1Ns = 0;     // 本帧判为 1 的高电平均值（ns，无 1 码时为 0）
+
 // 本帧统计
 static volatile uint32_t s_fHiMin, s_fHiMax, s_fLoMax;
 static volatile uint32_t s_h0Sum, s_h0N, s_h1Sum, s_h1N;
@@ -234,6 +239,71 @@ bool fcRxActive() { return s_active; }
 // 这是「没接飞控」和「接了但飞控不发数据」唯一可靠的区分手段。
 bool fcRxLineHigh() { return gpio_get_level(GPIO_NUM_4) != 0; }
 
+// ---------- 1.0.04：判 0/判 1 的阈值改成「看本帧高电平分布本身」 ----------
+// 【为什么要改 —— 这是「开关逻辑已经对了、模式 0 却全黑」最可能的真凶】
+//   v32.43 把阈值定成「45% × 位周期」。对标准 WS2812（0 码高 400/1250 = 32%，
+//   1 码高 800/1250 = 64%）这是安全的。可这台飞控实测：位周期约 1250ns，
+//   0 码高只有约 300ns（24%）、1 码高 550~600ns（44~48%）—— 整条信号的占空比
+//   被压扁了（上升沿慢 / 分压 / 线容）。45% × 1250 = 562ns **正好压在 1 码簇中间**：
+//   1 码被大批判成 0。
+//   更糟的是它会**自我锁死**：1 码一旦被判成 0，本帧就只剩「0 码簇」；旧代码里
+//   「两簇中点」那一路要求两簇各 ≥8 位才敢动阈值 → 阈值永远停在 562ns、1 码永远
+//   是 0、帧内容永远是全黑。开关三态没问题，模式 0 却一直是黑的，就是这条链。
+// 【现在怎么定】不看周期，只看本帧高电平的**分布本身**：扫 128 格直方图，
+//   找出最大的那段「落空区间」（≥200ns），阈值放在区间正中 —— 两簇离多近、
+//   占空比多扁都无所谓；1 码只占 0.8%（42 颗里 1 颗红）时也能切开。
+//   找不到落空（只有一簇）时看这簇落在周期的哪半边：左半边 = 0 码簇
+//   （阈值放到它上面 1.5 倍，给下一帧的 1 码留门），右半边 = 全 1 帧（取半周期）。
+//   单簇也要动阈值 —— 这正是旧逻辑锁死的入口。
+#define FC_HIST_BIN_CYC 8u   // 1 格 = 8 cycle = 50ns（与 s_hist 的 h>>3 对应）
+static uint32_t IRAM_ATTR fcThrFromHist(uint32_t perCyc) {
+    uint32_t total = 0;
+    for (int i = 0; i < FC_HIST_BINS; i++) total += s_hist[i];
+    if (total < 96) return s_thrCyc ? s_thrCyc : 96;   // 本帧位数太少：沿用上一帧
+    uint32_t floorCnt = total / 200u;                  // 占比 <0.5% 的格子当噪声
+    if (floorCnt < 2) floorCnt = 2;
+
+    int first = -1, last = -1;
+    for (int i = 0; i < FC_HIST_BINS; i++) {
+        if (s_hist[i] >= floorCnt) { if (first < 0) first = i; last = i; }
+    }
+    if (first < 0) return s_thrCyc ? s_thrCyc : 96;
+
+    // 找最大落空区间（左、右两侧都要有 ≥1% 的量，免得被一个孤立离群点骗走）
+    uint32_t accBefore = 0, bestGap = 0, bestMid = 0;
+    int prev = first;
+    for (int i = first; i <= last; i++) {
+        bool occ = (s_hist[i] >= floorCnt);
+        if (occ && i > prev + 1) {
+            uint32_t gap = (uint32_t)(i - prev);
+            uint32_t right = total - accBefore - (uint32_t)s_hist[i];
+            if (gap >= 4 && accBefore * 100u >= total && right * 100u >= total) {
+                if (gap > bestGap) {
+                    bestGap = gap;
+                    bestMid = ((uint32_t)prev + (uint32_t)i) / 2u;
+                }
+            }
+        }
+        accBefore += (uint32_t)s_hist[i];
+        if (occ) prev = i;
+    }
+    if (bestGap) {
+        uint32_t t = bestMid * FC_HIST_BIN_CYC + FC_HIST_BIN_CYC / 2u;
+        if (t >= 16 && t <= 176) return t;              // 100~1100ns 之外不采信
+    }
+
+    // 只有一簇（整帧同一种码）：按它离周期的位置判它是 0 码簇还是 1 码簇，
+    // 把阈值往外挪 10% 周期 —— 0 码簇（偏左）往上让，1 码簇（偏右，全白帧）往下让。
+    // 用「相对位置」而不是绝对值：这台飞控的占空比压得扁（0 码 24%、1 码 46%），
+    // 按标准 WS2812 的 32%/64% 一刀切会把全白帧整帧判成黑。
+    uint32_t mid = ((uint32_t)first + (uint32_t)last) / 2u * FC_HIST_BIN_CYC
+                   + FC_HIST_BIN_CYC / 2u;
+    uint32_t t = (mid < perCyc * 35u / 100u) ? (mid + perCyc / 10u)
+                                            : (mid - perCyc / 10u);
+    if (t < 32) t = 32;
+    return t;
+}
+
 // ---------- 帧结束：对齐 → 发布 ----------
 static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
                                         uint16_t nGap, uint32_t perMax, bool abnormal) {
@@ -294,31 +364,21 @@ static inline void IRAM_ATTR fcEndFrame(uint16_t cnt, uint32_t t0,
         }
     }
 
-    // 判别阈值：v32.43 改成「45% 位周期」，由现场实测反推，不再依赖两簇是否分得开。
-    //   现场（BF 位周期 831ns）：0 码高 300ns = 36% 周期；1 码高 550~600ns = 66~72%；
-    //   中间的 300~550ns **完全是空的**（直方图 16 段里中间 9 段全 0）。
-    //   45% ≈ 374ns 正落在空隙中央，两侧各有 ~70ns 余量，而且与周期绝对值无关
-    //   （831 / 900 / 1250ns 都成立）。
-    //   旧逻辑（两簇中点）的致命点：要求两簇各 ≥8 位才动阈值 —— 飞控发全黑帧时
-    //   只有 0 码一簇，阈值就永远停在开机默认 600ns，而 600ns 又在 1 码之上，
-    //   于是「全黑帧正确显示为黑」、但「有颜色的帧反而把 1 码判成 0」。
-    //   现在每帧都按周期算，两簇都在时用两簇中点（更贴身，但也只在物理区间内采信）。
+    // 判别阈值：1.0.04 起由「本帧高电平分布的落空区间」决定，见 fcThrFromHist()。
+    //   不再乘 3/4 平滑 —— 平滑会让错的阈值赖着不走，正是「全黑锁死」的帮凶。
     {
-        uint32_t t = s_periodCyc * 45u / 100u;
-        if (s_h0N >= 8 && s_h1N >= 8) {
-            uint32_t a0 = s_h0Sum / s_h0N;
-            uint32_t a1 = s_h1Sum / s_h1N;
-            if (a1 > a0 + a0 / 3u) {
-                uint32_t tm = (a0 + a1) / 2u;
-                // 只在 25%~60% 周期内采信（超出这个范围的两簇中点必是假簇）
-                if (tm > s_periodCyc / 4u && tm < s_periodCyc * 3u / 5u) t = tm;
-            }
-        }
-        if (t < 24) t = 24;
-        s_thrCyc = s_cal ? ((s_thrCyc * 3u + t) / 4u) : t;
+        uint32_t t = fcThrFromHist(s_periodCyc);
+        if (t < 16) t = 16;
+        s_thrCyc = t;
         s_cal = 1;
     }
     g_rxThrNs = (uint16_t)CYC_TO_NS(s_thrCyc);
+    // 1.0.04：本帧的结论量 —— 1 码几个、两簇高电平均值。网页日志一眼定性：
+    //   1 码 0 个 → 飞控真的在发全黑帧（内容问题，不是判据问题）；
+    //   1 码有几百个 → 帧是彩色的，画面上却全黑，那就是映射/输出侧。
+    g_rxOnes = (uint32_t)s_h1N;
+    g_rxH0Ns = s_h0N ? (uint16_t)CYC_TO_NS(s_h0Sum / s_h0N) : 0;
+    g_rxH1Ns = s_h1N ? (uint16_t)CYC_TO_NS(s_h1Sum / s_h1N) : 0;
 
     // ---------- v32.38：与上一帧的「位差」----------
     // 【为什么要这个数】现场已经做到：帧长稳定 42~42、临界位 0、毛刺 0、残片 0，
