@@ -173,6 +173,8 @@ static void sendState(httpd_req_t* req) {
              //   sep   = 本帧 0/1 两簇之间空隙的宽度（ns），clu = 1 表示分得开、0 表示重叠
              //   bdwf  = 本窗口真正解出过多少帧（=0 时上面那些位差/变化数字全是旧值，不作判据）
              "\"bdraw\":%d,\"amb\":%d,\"held\":%d,\"sep\":%d,\"clu\":%d,\"bdwf\":%d,\"cal\":%d,"
+             // v32.42：判 0 / 判 1 的高电平均值 + 两簇中心（ns）
+             "\"h0\":%d,\"h1\":%d,\"c0\":%d,\"c1\":%d,"
              "\"hvmin\":%u,\"hvmax\":%u,\"gms\":%u}",
              webGetMode(), webGetColor(), webGetSpeed(), webGetBright(),
              webGetCalib(), STRIP_MAX_LEDS,
@@ -207,6 +209,7 @@ static void sendState(httpd_req_t* req) {
              webGetRxBitDiffRaw(), webGetRxAmbig(), webGetRxHeld(),
              webGetRxSep(), webGetRxCluster(), webGetBdWindowFrames(),
              webGetRxCal(),
+             webGetRxH0(), webGetRxH1(), webGetRxC0(), webGetRxC1(),
              (unsigned)g_rxHaveMin, (unsigned)g_rxHaveMax, (unsigned)g_rxGapMs);
     httpd_resp_set_hdr(req, "Content-Type", "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");

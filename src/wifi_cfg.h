@@ -101,6 +101,12 @@ int  webGetRxCluster();
 int  webGetBdWindowFrames();
 // v32.41：1=阈值校准生效；0=阈值不可信已自动降级为「占空比判据」（thr 值此时不作数）
 int  webGetRxCal();
+// v32.42：判 0 / 判 1 的位的高电平均值，以及 k-means 两簇中心（ns）。
+//   判0高 ≈ 判1高 = 整帧被判成一类（现场「BF 发色却全黑」就是这个形态）。
+int  webGetRxH0();
+int  webGetRxH1();
+int  webGetRxC0();
+int  webGetRxC1();
 unsigned webGetTxSum();
 int  webGetTxSumChg();
 int  webGetTxRepeat();   // 每帧连发几遍（v32.39 默认 2）

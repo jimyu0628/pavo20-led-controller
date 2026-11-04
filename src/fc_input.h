@@ -127,9 +127,13 @@ void fcRxBitDiffPeakClear();
 extern volatile uint32_t g_rxBitDiffRaw; // 本帧原始位差（沿用上一帧之前）
 extern volatile uint32_t g_rxAmbig;      // 本帧落在临界带内的位数
 extern volatile uint32_t g_rxHeld;       // 本帧因带内而沿用上一帧的位数
-extern volatile uint16_t g_rxSepNs;      // 0/1 两簇之间空隙的宽度（ns）；越窄越危险
+extern volatile uint16_t g_rxSepNs;      // v32.42：0/1 两簇**中心距**（ns）；越窄越危险
 extern volatile uint8_t  g_rxCluster;    // 1 = 两簇分得开，0 = 重叠（硬件信号已到极限）
 extern volatile uint8_t  g_rxCal;        // v32.41：1=阈值校准生效，0=占空比判据（阈值不可信时自动降级）
+extern volatile uint16_t g_rxH0Ns;       // v32.42：本帧「判成 0」的位的高电平均值（ns）
+extern volatile uint16_t g_rxH1Ns;       // v32.42：本帧「判成 1」的位的高电平均值（ns）
+extern volatile uint16_t g_rxC0Ns;       // v32.42：k-means 0 码簇中心（ns）
+extern volatile uint16_t g_rxC1Ns;       // v32.42：k-means 1 码簇中心（ns）
 extern volatile uint16_t g_rxGapMaxNs; // v32.33：最近一帧最长的一位时长（正常 = 位周期）
 extern volatile uint16_t g_rxPeriodNs; // v32.29：实测位周期（ns）
 extern volatile uint16_t g_rxHiMinNs;  // 最短高位（ns）

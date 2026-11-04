@@ -572,6 +572,11 @@ int  webGetRxSep()        { return (int)g_rxSepNs; }
 int  webGetRxCluster()    { return (int)g_rxCluster; }
 int  webGetBdWindowFrames() { return (int)s_bdifFrames; }
 int  webGetRxCal()        { return (int)g_rxCal; }   // v32.41：1=阈值生效 0=占空比判据
+// v32.42：判 0/判 1 的高电平均值 + 两簇中心（ns）—— 判决线压没压对，看这四个数
+int  webGetRxH0()         { return (int)g_rxH0Ns; }
+int  webGetRxH1()         { return (int)g_rxH1Ns; }
+int  webGetRxC0()         { return (int)g_rxC0Ns; }
+int  webGetRxC1()         { return (int)g_rxC1Ns; }
 // v32.39：输出侧自证 —— 交给 DMA 的字节流校验和 / 与上一帧不同的次数
 unsigned webGetTxSum()    { return (unsigned)g_txSum; }
 int  webGetTxSumChg()     { return (int)s_txchgWin; }   // v32.40：本窗口，不是累计
@@ -891,10 +896,12 @@ extern "C" void app_main(void) {
                        fcRxOrderName(), head);
                 // v32.40：判决质量单独一行（USB 串口用；网页上也是同一套数）
                 // v32.41：thr 后缀标出当前判据 —— 校准(阈值) / 占空比(阈值不可信时自动降级)
-                logMsg("[RX] thr=%uns(%s) sep=%uns(%s) amb=%u held=%u bdraw=%u bdif=%u win=%u\n",
+                // v32.42：加上「两簇中心」和「判 0/判 1 的高电平均值」——
+                //   判0高 ≈ 判1高 就是整帧被判成一类（BF 发色却全黑的形态），一眼可辨。
+                logMsg("[RX] thr=%uns(%s) 簇=%u~%uns(距%u) 判0高=%u 判1高=%u amb=%u held=%u bdraw=%u bdif=%u win=%u\n",
                        (unsigned)g_rxThrNs, (g_rxCal ? "校准" : "占空比"),
-                       (unsigned)g_rxSepNs,
-                       g_rxCluster ? "分得开" : "重叠",
+                       (unsigned)g_rxC0Ns, (unsigned)g_rxC1Ns, (unsigned)g_rxSepNs,
+                       (unsigned)g_rxH0Ns, (unsigned)g_rxH1Ns,
                        (unsigned)g_rxAmbig, (unsigned)g_rxHeld,
                        (unsigned)g_rxBitDiffRaw, (unsigned)g_rxBitDiff,
                        (unsigned)s_bdifFrames);
