@@ -16,6 +16,9 @@ void wifiCfgInit();
 // 主循环每秒调用：执行闲置关闭判定（到点在 pwrTask 里真正动手）
 void wifiCfgPoll(uint32_t nowMs);
 
+// 1.1.01：临时会话到点（2 分钟无操作）→ 主动关 WiFi + 蓝牙
+void wifiCfgShutdownNow();
+
 // 热点状态：0=已关闭 1=开启(未连过) 2=开启(曾连/保持期)
 int wifiCfgState();
 
@@ -35,6 +38,7 @@ int wifiCfgIdleLeft();
 int wifiCfgDnsOk();
 
 // ---- Web 设置接口（由 main.cpp 实现，读写主程序状态） ----
+void webNoteUserOp(); // 1.1.01：网页有实质操作 → 退出蓝闪提醒 + 会话续期
 int  webGetMode();
 int  webGetColor();
 int  webGetSpeed();   // v32.21：1~100（原来是 0/1/2 档位）

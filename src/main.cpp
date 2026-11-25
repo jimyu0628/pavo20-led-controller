@@ -52,6 +52,7 @@ static uint32_t s_prevUpSec = 0;           // 上次崩之前跑了多少秒
 #define STAGE_LEDOUT  5
 #define STAGE_WIFI    6
 #define STAGE_BUTTON  7
+void webNoteUserOp(); // 1.1.01：前向声明（handleButton 早于其定义使用）
 static inline void stageMark(uint32_t st) {
     s_mark = STAGE_MAGIC | (st & 0xFFu);
     s_markUp = (uint32_t)(esp_timer_get_time() / 1000000);
@@ -119,6 +120,43 @@ static void nvsPutU8(const char* k, uint8_t v) {
 static void nvsPutU16(const char* k, uint16_t v) {
     nvs_set_u16(s_nvs, k, v);
     nvs_commit(s_nvs);
+}
+// ---------- 1.1.01：无线按需开启（双击上电） ----------
+// 背景：平时上电就起飞，无线常开既干扰 2.4G 又白占 CPU/RAM；BOOT 键装进壳后按不到。
+// 方案：只认 ESP_RST_POWERON。第一次上电在 NVS 里「武装」一个标志，并在 RAM 里
+//   维持 5 秒窗口；窗口内断电再上电 → 读到标志 → 判定双击 → 开无线并清标志。
+//   超过 5 秒没断电 → 主循环把标志清掉，这次就是普通开机。
+// 为什么不用 NVS 存时间戳：断电后 ESP32 没有走时的时钟，esp_timer 重启归零，
+//   RTC_NOINIT_ATTR 也只在软复位保留——「武装 + 限时自清」是唯一不依赖时钟的做法。
+#define DBL_BOOT_WIN_MS      5000u   // 双击上电窗口（第一次上电后必须这么快再上电）
+#define WIFI_HINT_BLINK_MS    800u   // 蓝闪节奏：亮 800ms / 灭 800ms
+#define WIFI_HINT_GUARD_MS   3000u   // 开机宽限：这段时间内 LEDLOW 的初始状态不算用户操作
+static bool     s_dblArmed     = false; // 本次开机是否处于「武装待二次上电」状态
+static uint32_t s_bootMs       = 0;     // 本次开机时刻（用于 5 秒窗口）
+static bool     s_wifiHint     = false; // 蓝闪提醒态：双击开机后一直亮，直到用户操作/超时
+static uint32_t s_wifiHintStart = 0;
+static uint32_t s_hintLastMs    = 0;    // 蓝闪的定时重画（主循环末尾）
+static bool     s_hintLit       = false;// 蓝闪当前相位：true=亮 false=灭
+static uint32_t s_sessionDeadlineMs = 0;// 临时无线会话：最后操作 + 2 分钟；到点关无线
+static bool     s_hintPrevLedLow = false; // 进入蓝闪时的 LEDLOW 状态，翻转才算用户操作
+#define WIFI_SESSION_MS    120000u  // 临时会话：2 分钟无用户操作 → 关 WiFi/BLE，恢复正常灯效
+// 返回值 = 本次是否要开启无线（双击命中）
+static bool checkDoubleBoot() {
+    const esp_reset_reason_t rr = esp_reset_reason();
+    const uint8_t armed = nvsGetU8("dbl", 0);
+    if (rr == ESP_RST_POWERON) {
+        if (armed) {                 // 5 秒内第二次上电 → 命中
+            nvsPutU8("dbl", 0);
+            return true;
+        }
+        nvsPutU8("dbl", 1);          // 第一次上电 → 武装
+        s_dblArmed = true;
+        s_bootMs = nowMs();
+        return false;
+    }
+    // 软重启 / 异常重启不算双击；顺手清掉可能残留的武装标志，避免下次误触发
+    if (armed) nvsPutU8("dbl", 0);
+    return false;
 }
 // ---------- 运行状态 ----------
 static int s_mode = DEFAULT_MODE; // 0=Betaflight, 1~9=灯效；开机固定本地灯效
@@ -511,6 +549,18 @@ static void handleButton(ButtonEvent ev) {
         default:
             break;
     }
+    webNoteUserOp(); // 1.1.01：任何按键手势都算「用户已操作」→ 退出蓝闪、给会话续期
+}
+// 1.1.01：用户操作通知（网页「应用」/OTA/按键/BLE 连接/遥控 LED 开关都会调它）
+//   · 退出蓝闪提醒，把灯带交还当前模式
+//   · 临时会话再续 2 分钟（从最后一次操作算起）
+void webNoteUserOp() {
+    if (s_sessionDeadlineMs) s_sessionDeadlineMs = nowMs() + WIFI_SESSION_MS;
+    if (s_wifiHint) {
+        s_wifiHint = false;
+        s_lastFxMs = 0;   // 下一轮立刻按当前模式重画，别停在蓝闪那一帧
+        logMsg("[PWR] 用户已操作：退出蓝闪提醒，恢复当前灯效\n");
+    }
 }
 // ---------- Web 设置接口（wifi_cfg 模块调用） ----------
 // 状态读取
@@ -704,6 +754,8 @@ extern "C" void app_main(void) {
     }
     stageMark(STAGE_BOOT);
     nvsInit();
+    // 1.1.01：双击上电判定必须在初始化无线之前做 —— 没命中就干脆不启动射频/协议栈
+    const bool wantWireless = checkDoubleBoot();
     loadPrefs();
     // OTA：从备用分区启动后标记有效，防止下次重启自动回滚
     const esp_partition_t* rp = esp_ota_get_running_partition();
@@ -718,22 +770,32 @@ extern "C" void app_main(void) {
     buttonInit();
     ledOutInit();
     fcInputInit();
-    wifiCfgInit(); // AP 热点 RGBled + Web 设置（v32.14：有人在线不自动关，断开后 30 分钟无访问才关）
-    // v32.13：把 WiFi 发射功率从默认 ~20dBm 降到 10dBm。
-    // 现象「插上飞控串口线/LED 线热点就没了」最常见的原因是 5V 轨带不动 WiFi 发射的
-    // 峰值电流（300mA+）——电压被拉塌后要么 brownout 复位、要么射频校准失败起不了 AP。
-    // 10dBm 对 3~5 米手机调参完全够用，峰值电流大约减半。
-    {
-        esp_err_t tp = esp_wifi_set_max_tx_power(40); // 单位 0.25dBm → 40 = 10dBm
-        int8_t got = 0;
-        esp_wifi_get_max_tx_power(&got);
-        printf("[WiFi] TX 功率：%d/4 = %d dBm（设置 %s）\n",
-               (int)got, (int)got / 4, tp == ESP_OK ? "ok" : "fail");
+    if (wantWireless) {
+        // 1.1.01：只有「5 秒内二次上电」才启动无线。平时上电就起飞 → 射频、协议栈、
+        // httpd、DNS 劫持、TCP 服务全部不初始化，既省 CPU/RAM 也不干扰 2.4G 遥控。
+        wifiCfgInit(); // AP 热点 + Web 设置
+        // v32.13：把 WiFi 发射功率从默认 ~20dBm 降到 10dBm（弱供电下保热点）
+        {
+            esp_err_t tp = esp_wifi_set_max_tx_power(40); // 单位 0.25dBm → 40 = 10dBm
+            int8_t got = 0;
+            esp_wifi_get_max_tx_power(&got);
+            printf("[WiFi] TX 功率：%d/4 = %d dBm（设置 %s）\n",
+                   (int)got, (int)got / 4, tp == ESP_OK ? "ok" : "fail");
+        }
+        bleUartInit(); // BLE NUS 透传（SpeedyBee App 蓝牙调参）
+        // 1.1.01：临时会话只开 WiFi 热点，蓝牙广播强制关。
+        // C3 单射频，BLE 广播会打断灯带数据流造成频闪；要蓝牙调参再到网页里手动打开。
+        bleUartSetAdv(false);
+        mspTcpInit();  // MSP over TCP 5761，PC 端 BF Configurator 走 WiFi 直连
+        s_wifiHint = true;
+        s_wifiHintStart = nowMs();
+        s_hintLastMs = nowMs() - WIFI_HINT_BLINK_MS; // 开机立刻画第一帧蓝
+        s_hintPrevLedLow = s_ledLow;
+        s_sessionDeadlineMs = nowMs() + WIFI_SESSION_MS;
+        logMsg("[PWR] 双击上电命中：无线已开，2 分钟无操作自动关闭\n");
+    } else {
+        logMsg("[PWR] 无线默认关闭（省电/免干扰）：5 秒内断电再上电可开启\n");
     }
-    bleUartInit(); // BLE NUS 透传（SpeedyBee App 蓝牙调参）
-    // v32.32：按上电记忆决定是否广播（默认关）。协议栈本身常驻，网页随时可开关。
-    bleUartSetAdv(s_bleAdv != 0);
-    mspTcpInit();  // v32.10：MSP over TCP 5761，PC 端 BF Configurator 走 WiFi 直连
     // 开机自检：v32.14 从「全白 255 亮 1s」改为「低亮度绿色 300ms」。
     // 20 颗 WS2812 全白 255 峰值约 1.2A，BEC 上会瞬时压降；绿色单通道 + 约 16% 占空
     // 峰值只剩 60mA 左右（约 1/20），既能肉眼看清灯带通电，又不会拉扯 5V 轨。
@@ -784,6 +846,20 @@ extern "C" void app_main(void) {
         uint32_t now = nowMs();
         esp_task_wdt_reset();
         stageMark(STAGE_IDLE);
+        // 1.1.01：首次上电的 5 秒双击窗口到点 → 解除武装（这次是普通开机）
+        if (s_dblArmed && (now - s_bootMs) >= DBL_BOOT_WIN_MS) {
+            s_dblArmed = false;
+            nvsPutU8("dbl", 0);
+        }
+        // 1.1.01：临时会话 2 分钟没有任何用户操作 → 关 WiFi/BLE
+        //   （用户操作里 webNoteUserOp 会把 deadline 往后推 2 分钟）
+        if (s_sessionDeadlineMs && (int32_t)(now - s_sessionDeadlineMs) >= 0) {
+            s_sessionDeadlineMs = 0;
+            s_wifiHint = false;          // 蓝闪也随之结束，灯带回到当前模式
+            s_lastFxMs = 0;              // 立刻重画正常灯效
+            logMsg("[PWR] 临时会话 2 分钟无操作 → 关闭无线\n");
+            wifiCfgShutdownNow();
+        }
         // 主循环间隔：正常 = 一次 delayMs(1) ≈ 10ms（tick 100Hz）。
         // 明显大于 100ms 就是被谁阻塞了，记下来给网页看。
         {
@@ -944,7 +1020,7 @@ extern "C" void app_main(void) {
                 // 还是旧画面。不清掉的话第一帧会被整片判成「跳变」（邻居也全变），
                 // 白白冻一帧。
                 if (!s_fcActive) resetOutHistory();
-                mapFcToStrip(frame);
+                if (!s_wifiHint) mapFcToStrip(frame); // 1.1.01：蓝闪期间不让飞控画面盖掉提示
                 s_fcActive = true;
                 // v32.36：模式 0 也顺手记一下「飞控开关状态」，这样切到灯效模式的
                 // 那一刻就是对的，不会先亮 0.4 秒再灭。
@@ -970,8 +1046,8 @@ extern "C" void app_main(void) {
         //   ① 有帧（静默时长 ≤ FC_LIVE_HOLD_MS）      → LEDLOW 未生效 → 允许亮（s_ledLow=false）
         //   ② 静默超时 + GPIO4=低（飞控仍把线驱低）   → 飞控在、只是停发数据 = LEDLOW 生效 → 全黑
         //   ③ 静默超时 + GPIO4=高（上拉拉高，线悬空） → 没接飞控 → 允许亮（需求 ①，独立工作）
-        // 只对模式 1~9 有意义：模式 0 本来就是「飞控发什么显示什么」，静默时由 s_fcActive 超时清屏。
-        if (s_mode != 0 && !s_calibrating) {
+        // 1.1.01：改成所有模式都更新（模式 0 不拿它渲染，只用来给蓝闪检测遥控开关翻转）。
+        if (!s_calibrating) {
             bool silent = (int32_t)(now - s_ledLowMs) > (int32_t)FC_LIVE_HOLD_MS;
             s_ledLow = silent && !s_lineHigh;   // ②：静默且线仍被驱低 = 真被关灯
         }
@@ -992,7 +1068,7 @@ extern "C" void app_main(void) {
             (now - s_lastFcMs) > FC_TIMEOUT_MS) {
             s_fcActive = false;
         }
-        if (s_mode == 0 && !s_calibrating && !s_fcActive && !s_fcBlanked &&
+        if (!s_wifiHint && s_mode == 0 && !s_calibrating && !s_fcActive && !s_fcBlanked &&
             (now - s_lastFcMs) > FC_BLANK_MS) {
             s_fcBlanked = true;        // 真断了：灭灯（只做一次，别每秒刷屏）
             for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB();
@@ -1031,7 +1107,7 @@ extern "C" void app_main(void) {
         // 4) 灯效模式渲染（非标定 && 无飞控接管 && 模式 1~9，按速度决定帧间隔）
         //    1.0.02：只被 LEDLOW 拦（总开关），与「飞控有没有在发颜色」无关。
         //    拦下时只推一次全黑；一旦放行就照常从原来的相位接着渲染，画面不会跳。
-        if (!s_calibrating && !s_fcActive && s_mode != 0 &&
+        if (!s_wifiHint && !s_calibrating && !s_fcActive && s_mode != 0 &&
             (now - s_lastFxMs) >= fxIntervalMs()) {
             s_lastFxMs = now;
             if (s_fcCtl && s_ledLow) {
@@ -1048,6 +1124,32 @@ extern "C" void app_main(void) {
                 applyBrightness(s_strip, s_stripLen, brightScale());
                 refreshStrip();
             }
+        }
+        // 1.1.01：蓝闪提醒 —— 优先级最高，覆盖上面所有渲染。
+        //   双击开机后灯带蓝色 30% 亮度慢闪（800ms 亮 / 800ms 灭），
+        //   直到有用户操作（按键 / 网页应用 / OTA / BLE 连接 / 遥控 LED 开关翻转）
+        //   或 2 分钟超时，才交还正常灯效。
+        if (s_wifiHint && (now - s_hintLastMs) >= WIFI_HINT_BLINK_MS) {
+            s_hintLastMs = now;
+            s_hintLit = !s_hintLit;
+            for (int i = 0; i < s_stripLen; i++) {
+                s_strip[i] = s_hintLit ? RGB(0, 0, 77) : RGB(); // 77/255 ≈ 30%
+            }
+            resetOutHistory(); // 别让 gfix 把蓝闪当成「大幅跳变」压住
+            refreshStrip();
+        }
+        // 1.1.01：遥控 LED 开关翻转也算用户操作。宽限 3 秒是为了避开开机时
+        //   s_ledLow 从初值到「三态判据稳定值」的那一次自然变化。
+        if (s_wifiHint) {
+            if ((now - s_wifiHintStart) > WIFI_HINT_GUARD_MS) {
+                if (s_ledLow != s_hintPrevLedLow) { // 真的翻转才算操作
+                    s_hintPrevLedLow = s_ledLow;
+                    webNoteUserOp();
+                }
+            } else {
+                s_hintPrevLedLow = s_ledLow; // 宽限期内只跟随、不判定（开机自然稳定不算操作）
+            }
+            if (bleUartActive()) webNoteUserOp(); // 手机连上 BLE = 明确的用户操作
         }
         delayMs(1);
     }

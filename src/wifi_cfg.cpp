@@ -264,6 +264,7 @@ static esp_err_t handler_set(httpd_req_t* req) {
         if (httpd_query_key_value(q, "tst",    v, sizeof(v)) == ESP_OK) webSetTest(atoi(v));       // v32.38
         if (httpd_query_key_value(q, "ramp",   v, sizeof(v)) == ESP_OK) webSetRamp(atoi(v));       // v32.39
     }
+    if (q[0]) webNoteUserOp(); // 1.1.01：真有参数变更才算用户操作；页面每秒轮询 /api/state 不算
     webApplyNow(); // 立即生效（灭灯/渲染）
     sendState(req); // 回一整套最新状态，网页拿到就直接同步
     return ESP_OK;
@@ -508,6 +509,12 @@ static void pwrTask(void* arg) {
 }
 
 // 请求关闭：只置标志 + 唤醒任务，耗时动作一律不在主循环里做
+static void shutdownRequest(const char* why);
+
+void wifiCfgShutdownNow() {
+    shutdownRequest("临时会话 2 分钟无操作");
+}
+
 static void shutdownRequest(const char* why) {
     if (s_stopping || s_pwrDone) return;
     s_stopping = true;
