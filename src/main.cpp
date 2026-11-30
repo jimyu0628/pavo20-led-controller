@@ -282,18 +282,25 @@ static void resetOutHistory() {
 // 效果帧节奏
 static uint32_t s_lastFxMs = 0;
 static int s_fxPhase = 0;  // 1.1.02：归一化相位 0~999（原为帧计数，每帧 +1）
-// v32.21：速度 1~100 线性映射到帧间隔 200ms~20ms（原来只有 20/45/90 三档，
-// 网页拖到 47 这种中间值就没处安放）。100=20ms（50 帧/秒，丝滑），1=200ms（肉眼可数的慢）。
-static uint32_t fxIntervalMs() { return 20u + (uint32_t)(100 - s_speedPct) * 180u / 99u; }
 // 1.1.02：一个完整动画周期的时长 —— 必须与网页 px() 里的 per 完全同式：
 //   per = max(300, 2400 - speed*21) ms。
 // 网页按这个周期用 requestAnimationFrame 连续推进；固件改成按真实经过时间推进相位，
 // 于是「web 预览」和「灯带实物」速度一致：同一速度下都是每 per 毫秒跑完一圈。
-// 旧版是 phase++（每帧一步），一圈要 100 帧（呼吸）/180 帧（彩虹），
-// 帧间隔 ~101ms 时就是 10s/18s —— 这就是「web 正常、灯带过慢」的根因。
 static uint32_t fxPeriodMs() {
     int per = 2400 - s_speedPct * 21;
     return (per < 300) ? 300u : (uint32_t)per;
+}
+// 1.1.04：渲染帧间隔 —— 与速度解耦，保证「每圈固定 50 帧」。
+//   旧式是 speed→帧间隔 200~20ms（v32.21），速度 55 时 101ms/帧、一圈 1245ms
+//   只有 12 帧，跑马灯每帧跳 1.3 颗 → 肉眼卡顿。网页是 60fps/一圈 75 帧才顺。
+//   现在速度只决定「一圈多长」（fxPeriodMs + 相位），帧间隔按周期均分：
+//   不管快慢都有 50 帧/圈，跑马每帧只移动 0.32 颗 —— 与速度无关的顺滑。
+//   上限 16ms（60fps）、下限 4ms，避免最快档帧间隔小到空转。
+static uint32_t fxIntervalMs() {
+    uint32_t iv = fxPeriodMs() / 50u;      // 每圈 50 帧
+    if (iv > 16u) iv = 16u;                // 封顶 60fps
+    if (iv < 4u)  iv = 4u;                 // 最快档别空转
+    return iv;
 }
 // 亮度百分比 → 亮度系数（0~255）。0% 直接给 0，等于关灯。
 static uint8_t brightScale() { return (uint8_t)(s_brightPct * 255 / 100); }
