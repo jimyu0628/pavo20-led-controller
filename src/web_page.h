@@ -771,7 +771,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
 
 <script>
 /* ================= 固件侧的常量与状态 ================= */
-var MODES = ["Betaflight","常亮","呼吸","跑马","双边跑马","导向","增长","彩虹呼吸","彩虹渐变","双边彩虹"];
+var MODES = ["Betaflight","常亮","呼吸","跑马","双边跑马","导向","双跳爆闪","彩虹呼吸","彩虹渐变","双边彩虹"];
 
 /* 顺序必须与 effects.cpp 的 COLORS[] 一致：白红黄蓝绿青品红、关闭 */
 var COLORS = [
@@ -1699,16 +1699,16 @@ function px(i, n, t){
       break;
     }
     case 6: {
-      var k = ph < 0.55 ? ph / 0.55 : 1 - (ph - 0.55) / 0.45;
-      v = (i / d) <= k ? 1 : 0.02;
+      // 双跳爆闪：闪两下 + 长灭，与固件 fxDoubleFlash 逐字对应
+      v = (ph < 0.12 || (ph >= 0.20 && ph < 0.32)) ? 1 : 0;
       break;
     }
     case 7:
-      h = i / d * 360;
+      h = (i / d * 720) % 360;   // 1.1.05：一圈彩虹改两圈，色差更明显
       v = 0.08 + 0.92 * (0.5 + 0.5 * Math.sin(ph * 6.2832));
       break;
     case 8:
-      h = (i / d * 360 + ph * 360) % 360;
+      h = (i / d * 720 + ph * 360) % 360;  // 空间两圈，时间仍一圈
       v = 1;
       break;
     case 9:

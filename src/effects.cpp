@@ -110,30 +110,32 @@ static void fxGuide(RGB* out, int n, const RGB& c, float ph) {
     }
 }
 
-// mode 6: 增长 —— 0→全→0 往返（网页 k 在 ph=0.55 折返）
-static void fxGrow(RGB* out, int n, const RGB& c, float ph) {
-    float k = (ph < 0.55f) ? (ph / 0.55f) : (1.0f - (ph - 0.55f) / 0.45f);
-    float d = denom(n);
-    for (int i = 0; i < n; i++) {
-        out[i] = scaled(c, ((float)i / d <= k) ? 1.0f : 0.02f);
-    }
+// mode 6: 双跳爆闪 —— 整条同步「闪两下 + 长灭」循环。
+//   一周期 ph∈[0,1)：0~0.12 亮、0.12~0.20 灭、0.20~0.32 亮、其余长灭。
+//   速度仍由 fxPeriodMs() 决定（一圈时长），爆闪节奏随速度整体缩放。
+//   与网页 px() 的 case 6 逐字对应，别只改一处。
+static void fxDoubleFlash(RGB* out, int n, const RGB& c, float ph) {
+    bool on = (ph < 0.12f) || (ph >= 0.20f && ph < 0.32f);
+    for (int i = 0; i < n; i++) out[i] = on ? c : RGB();
 }
 
-// mode 7: 彩虹呼吸 —— 沿灯带彩虹 + 整体呼吸（网页 h=i/d*360）
+// mode 7: 彩虹呼吸 —— 沿灯带两圈彩虹 + 整体呼吸（网页 h=i/d*720）
+//   1.1.05：原来一条彩虹铺满整条灯带，16 颗时每颗色差很小、看着不明显，
+//   改成两圈（红→紫→红→紫），同样长度下色相对比翻倍。
 static void fxRainbowBreath(RGB* out, int n, const RGB& c, float ph) {
     float v = 0.08f + 0.92f * (0.5f + 0.5f * sinf(ph * TAU));
     float d = denom(n);
     for (int i = 0; i < n; i++) {
-        uint16_t h = (uint16_t)((float)i / d * 360.0f) % 360;
+        uint16_t h = (uint16_t)((float)i / d * 720.0f) % 360;
         hsv2rgb(h, 255, (uint8_t)(255.0f * v), out[i]);
     }
 }
 
-// mode 8: 彩虹流动 —— h=(i/d*360 + ph*360)%360
+// mode 8: 彩虹流动 —— h=(i/d*720 + ph*360)%360（空间两圈，时间仍一圈）
 static void fxRainbowFlow(RGB* out, int n, const RGB& c, float ph) {
     float d = denom(n);
     for (int i = 0; i < n; i++) {
-        uint16_t h = (uint16_t)((float)i / d * 360.0f + ph * 360.0f) % 360;
+        uint16_t h = (uint16_t)((float)i / d * 720.0f + ph * 360.0f) % 360;
         hsv2rgb(h, 255, 255, out[i]);
     }
 }
@@ -161,7 +163,7 @@ void renderEffect(RGB* out, int n, int mode, const RGB& color, int phase) {
         case 3: fxMarquee(out, n, color, ph); break;
         case 4: fxMarquee2(out, n, color, ph); break;
         case 5: fxGuide(out, n, color, ph); break;
-        case 6: fxGrow(out, n, color, ph); break;
+        case 6: fxDoubleFlash(out, n, color, ph); break;
         case 7: fxRainbowBreath(out, n, color, ph); break;
         case 8: fxRainbowFlow(out, n, color, ph); break;
         case 9: fxRainbow2(out, n, color, ph); break;
