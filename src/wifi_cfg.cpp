@@ -300,8 +300,31 @@ static esp_err_t handler_reboot(httpd_req_t* req) {
 // 所以这里不再做 @@DEVNAME@@ 文本替换，直接整块发出去即可。
 static esp_err_t handler_root(httpd_req_t* req) {
     touchHttp();
+    // 1.1.06：把主页 URL 绑到固件版本（/?v=1.1.06），根治「刷完固件页面还是旧的」。
+    // 手机自带浏览器常无视 Cache-Control:no-cache，继续用缓存里的旧 HTML——
+    // 表现为灯效已经变了，但模式名/预览/手册还是上一版。URL 随版本变化后，
+    // 浏览器必定重新下载，不再需要手动 Ctrl+F5。
+    char query[96] = {0};
+    bool verOk = false;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        char want[48];
+        snprintf(want, sizeof(want), "v=%s", otaVersion());
+        verOk = (strstr(query, want) != NULL);
+    }
+    if (!verOk) {
+        char loc[96];
+        snprintf(loc, sizeof(loc), "/?v=%s", otaVersion());
+        httpd_resp_set_status(req, "302 Found");
+        httpd_resp_set_hdr(req, "Location", loc);
+        httpd_resp_set_hdr(req, "Cache-Control",
+                           "no-store, no-cache, must-revalidate, max-age=0");
+        httpd_resp_set_hdr(req, "Pragma", "no-cache");
+        return httpd_resp_send(req, NULL, 0);
+    }
     httpd_resp_set_hdr(req, "Content-Type", "text/html; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Cache-Control",
+                       "no-store, no-cache, must-revalidate, max-age=0");
+    httpd_resp_set_hdr(req, "Pragma", "no-cache");
     return httpd_resp_send(req, HTML_PAGE, HTTPD_RESP_USE_STRLEN);
 }
 
