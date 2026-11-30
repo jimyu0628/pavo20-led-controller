@@ -206,9 +206,24 @@ static uint32_t s_lastFcMs = 0;   // 最后一次有效飞控帧时间（只认�
 #define FC_SNIFF_MS       400u   // 灯效模式多久嗅探一次
 #define FC_SNIFF_WIN_MS    60u   // 一次嗅探最多开窗多久（BF 帧率 30~100Hz，一帧必到）
 #define FC_LIVE_HOLD_MS  1200u   // 这么久没收到帧 = 飞控不在发数据 → 再看空闲电平判 ②/③
-static int  s_fcCtl     = 1;     // 1=听飞控 LEDLOW 这个总开关（默认开），0=完全不理飞控
+static int  s_fcCtl     = 1;     // 1=允许飞控 LEDLOW 接管（默认开），0=完全不理飞控
+                                 // 注意：1.1.08 起这只是「总使能」，真正接管还要 s_fcHandshake 命中
 static bool s_ledLow    = false; // 飞控 LEDLOW 是否生效：true = 一律全黑（判据见上面的 ②）
                                  // 开机先当 false：还没确认「飞控在、且不发数据」之前不该黑着
+// ---------- 1.1.08：飞控遥控「拨两次开关」握手 ----------
+// 【需求】默认开机跑本地灯效（模式 1~9），飞控开关暂时不接管；用户拨动两次遥控上的
+//   LEDLOW 开关（一个来回 = s_ledLow 翻转 2 次）后，才算「飞控遥控接管有效」，
+//   此后所有模式的亮灭都受飞控 LEDLOW 控制。掉电不记忆——每次上电都要重新拨两次。
+// 【为什么用翻转次数】拨一次「关」→ 飞控停发 → 1.2s 后 s_ledLow=true（第 1 次翻转）；
+//   拨回「开」→ 飞控恢复发数据 → s_ledLow=false（第 2 次翻转）。一个来回正好 2 次。
+// 【不写 NVS】握手状态只在本次开机有效，跟 DEFAULT_MODE 的「默认本地」语义一致。
+static bool     s_fcHandshake   = false; // true=飞控已接管灯带开关（拨两次命中）
+static bool     s_hsPrevLedLow  = false; // 上次 LEDLOW 电平，检测翻转用
+static uint8_t  s_hsFlipCount   = 0;     // 宽限期后累计翻转次数
+static uint32_t s_hsFirstFlipMs = 0;     // 第一次翻转时刻（窗口起点）
+static uint32_t s_hsBootMs      = 0;     // 本次开机时刻（宽限期起点）
+#define FC_HS_GUARD_MS   3000u   // 开机宽限：这段时间的 LEDLOW 自然稳定不算翻转
+#define FC_HS_WIN_MS    10000u  // 两次翻转须在 10 秒内完成（一个来回）
 static bool s_fxDimmed  = false; // 上一次输出是「因 LEDLOW 全灭」（只为少刷几帧）
 static uint32_t s_ledLowMs = 0;  // 最后一次收到飞控帧的时刻
 static uint32_t s_sniffNextMs  = 0; // 下次开嗅探窗的时刻
@@ -606,6 +621,8 @@ int webGetBleAdv() { return s_bleAdv; }       // v32.32：BLE 广播开关 0/1
 // 1.0.02：飞控 LEDLOW 总开关。fcctl=是否启用这个总开关；fcled=灯允许亮(1)/被要求灭(0)；
 // fclive=最近有没有从飞控读到状态（0 就是没信号，此时按「允许亮」处理）。
 int webGetFcCtl()  { return s_fcCtl; }
+// 1.1.08：飞控遥控握手 —— 1=已拨两次开关接管中，0=未握手（本地灯效独立）
+int webGetFcHandshake() { return s_fcHandshake ? 1 : 0; }
 int webGetFcLed()  { return s_ledLow ? 0 : 1; }
 int webGetFcLive() { return ((nowMs() - s_ledLowMs) <= FC_LIVE_HOLD_MS) ? 1 : 0; }
 // 1.0.03：空闲电平 —— 1=线高（未接飞控）0=线低（飞控在线、只是没在发数据）
@@ -780,6 +797,7 @@ extern "C" void app_main(void) {
         s_prevUpSec = s_markUp;
     }
     stageMark(STAGE_BOOT);
+    s_hsBootMs = nowMs(); // 1.1.08：握手宽限期起点（开机即记，与双击判定无关）
     nvsInit();
     // 1.1.01：双击上电判定必须在初始化无线之前做 —— 没命中就干脆不启动射频/协议栈
     const bool wantWireless = checkDoubleBoot();
@@ -1078,6 +1096,24 @@ extern "C" void app_main(void) {
             bool silent = (int32_t)(now - s_ledLowMs) > (int32_t)FC_LIVE_HOLD_MS;
             s_ledLow = silent && !s_lineHigh;   // ②：静默且线仍被驱低 = 真被关灯
         }
+        // 1.1.08【飞控遥控握手】拨两次 LEDLOW 开关（一个来回 = s_ledLow 翻转 2 次）
+        //   → 本次开机进入「飞控接管」状态；掉电不记忆，下次上电又回到本地独立。
+        //   开机 3s 宽限期内只跟随、不计翻转（避开上电时 s_ledLow 的自然稳定）。
+        //   两次翻转须在 10s 内完成，超时从 1 重新计。
+        if (!s_calibrating && !s_fcHandshake) {
+            if ((now - s_hsBootMs) < FC_HS_GUARD_MS) {
+                s_hsPrevLedLow = s_ledLow;          // 宽限期：只跟随
+            } else if (s_ledLow != s_hsPrevLedLow) {
+                s_hsPrevLedLow = s_ledLow;
+                if (s_hsFlipCount == 0 || (now - s_hsFirstFlipMs) > FC_HS_WIN_MS) {
+                    s_hsFlipCount = 1;             // 第一次翻转（或超时重来）
+                    s_hsFirstFlipMs = now;
+                } else if (++s_hsFlipCount >= 2) {
+                    s_fcHandshake = true;
+                    logMsg("[FC] 遥控握手成功：拨两次开关，飞控接管所有模式亮灭\n");
+                }
+            }
+        }
         // 2.5) 不在飞控模式（或在标定）就别占着控制权：切走的那一刻立刻交还本地渲染，
         //      不必等 500ms 超时；顺手把帧计时回拨一拍，让灯效这一轮马上出图。
         if (s_fcActive && (s_mode != 0 || s_calibrating)) {
@@ -1138,7 +1174,8 @@ extern "C" void app_main(void) {
             (now - s_lastFxMs) >= fxIntervalMs()) {
             uint32_t fxElapsed = (uint32_t)(now - s_lastFxMs); // 1.1.02：先取经过时间，下面才覆盖
             s_lastFxMs = now;
-            if (s_fcCtl && s_ledLow) {
+            // 1.1.08：握手前飞控开关不接管 → 本地灯效照常跑；握手后才允许 LEDLOW 灭灯
+            if (s_fcCtl && s_fcHandshake && s_ledLow) {
                 if (!s_fxDimmed) {          // 刚变灭：推一帧全黑就够了
                     s_fxDimmed = true;
                     for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB();

@@ -160,7 +160,7 @@ static void sendState(httpd_req_t* req) {
              "\"dropb\":%u,\"cap\":%u,\"ratio\":%d,\"need\":%d,\"bleen\":%d,\"capd\":%d,"
              // 1.0.03：飞控 LEDLOW 总开关（fcctl=接不接管，fcled=允许亮(1)/一律灭(0)，
              // fclive=最近有没有读到帧，lnhi=空闲电平：1=线高(未接飞控) 0=线低(飞控在线但停发))
-             "\"fcctl\":%d,\"fcled\":%d,\"fclive\":%d,\"lnhi\":%d,"
+             "\"fcctl\":%d,\"fchs\":%d,\"fcled\":%d,\"fclive\":%d,\"lnhi\":%d,"
              // 1.0.04：本帧结论量 —— ones=1 码个数（0=飞控在发全黑帧）
              //   h0/h1 = 判 0 / 判 1 的高电平均值（ns），两者的距离决定阈值放得对不对
              "\"ones\":%u,\"onest\":%u,\"h0\":%u,\"h1\":%u,"
@@ -201,7 +201,7 @@ static void sendState(httpd_req_t* req) {
              (unsigned)g_rxDropBits, (unsigned)g_rxCapUs,
              webGetRatio(), webGetFcNeed(),
              webGetBleAdv(), webGetCapDrop(),
-             webGetFcCtl(), webGetFcLed(), webGetFcLive(), webGetFcLine(),
+             webGetFcCtl(), webGetFcHandshake(), webGetFcLed(), webGetFcLive(), webGetFcLine(),
              (unsigned)g_rxOnes, (unsigned)g_rxOnesThr, (unsigned)g_rxH0Ns, (unsigned)g_rxH1Ns,
              webGetTxRate(), webGetTxFail(), webGetLoopGap(),
              webGetFcSilent(), webGetRxReset(),

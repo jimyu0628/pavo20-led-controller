@@ -705,6 +705,10 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
         <p>改完点底部<b>「应用」</b>才真正写进灯带。改过没应用的格子右上角有<em>小圆点</em>，顶上「灯光」标签也会亮一个，切到别的页也看得见。此时预览条上写着「预演中」——灯带还是旧的。</p>
         <p>几种不能调的：常亮模式不用速度；彩虹类（07~09）自己循环变色，颜色设置对它们无效。</p>
         <p>末尾有几颗不亮不是坏了：灯带实际颗数比设置的多，多出来的不点亮而已，把「灯带长度」调大即可。</p>
+        <div class="note"><b>模式 0 与飞控遥控（1.1.08 起）</b>：开机默认在模式 1~9，灯效本地独立跑，飞控开关<b>暂时不管灯</b>。
+        想让飞控遥控接管时，把遥控上控制 LED 的开关<b>拨一个来回（关→开，或开→关→开，10 秒内两次）</b>——
+        「连接」页显示「已接管」即成功。此后所有模式的亮灭都跟飞控 LED 开关走；模式 0 还会显示飞控发来的颜色。
+        <b>每次上电都要重新拨一次</b>（掉电不记忆，避免误接管）。</div>
       </div>
     </details>
 
@@ -1282,20 +1286,23 @@ function toggleBle(){
    有帧            → LEDLOW 未生效 → 允许亮，显示当前模式；
    静默 + 线低      → 飞控在、只是停发 = LEDLOW 生效 → 一律全黑；
    静默 + 线高      → 线悬空（输入上拉拉高）= 没接飞控 → 允许亮，本地灯效独立跑。
-   fcctl=是否接管，fcled=允许亮(1)/一律灭(0)，fclive=最近有没有帧，lnhi=空闲电平。 */
+   fcctl=总使能，fchs=遥控是否已拨两次握手(1=接管中)，fcled=允许亮(1)/一律灭(0)，
+   fclive=最近有没有帧，lnhi=空闲电平。1.1.08：握手前本地独立，握手后才受飞控开关控制。 */
 function renderFcCtl(){
   var sw = $("fcCtlSw");
   if(sw) sw.classList.toggle("on", (st.fcctl|0) === 1);
   var n = $("fcLedNow");
   if(!n) return;
   if((st.fcctl|0) !== 1){
-    n.textContent = "不接管 · 模式 1~9 一直亮";
+    n.textContent = "总开关已关 · 不看飞控";
+  }else if((st.fchs|0) !== 1){
+    n.textContent = "未握手 · 本地灯效独立（拨两次遥控开关接管）";
   }else if((st.fclive|0) === 1){
-    n.textContent = "飞控在发数据 · 允许亮";
+    n.textContent = "已接管 · 飞控在发数据 · 允许亮";
   }else if((st.lnhi|0) === 1){
-    n.textContent = "未接飞控 · 允许亮";
+    n.textContent = "已接管 · 未接飞控 · 允许亮";
   }else{
-    n.textContent = "LEDLOW 生效 · 一律全黑";
+    n.textContent = "已接管 · LEDLOW 生效 · 一律全黑";
   }
 }
 function toggleFcCtl(){
@@ -1444,6 +1451,7 @@ function absorb(j){
   /* v32.32：BLE 广播开关（同样不属于「待应用」的 5 项，直接跟设备同步） */
   if(typeof j.bleen === "number") st.bleen = j.bleen;
   if(typeof j.fcctl === "number") st.fcctl = j.fcctl;
+  if(typeof j.fchs === "number") st.fchs = j.fchs;   // 1.1.08：遥控握手状态
   if(typeof j.gfix === "number") st.gfix = j.gfix;
   if(typeof j.fcled === "number") st.fcled = j.fcled;
   if(typeof j.fclive === "number") st.fclive = j.fclive;
@@ -1635,11 +1643,12 @@ function renderDev(j){
             "[FC  ] 变化 大幅 " + (j.odif|0) + " 颗（应为 0）· 微差 " + (j.omic|0) +
                      " 颗 · 最大差 " + (j.omax|0) + " · 抑制 " + (j.oiso|0) +
                      " · 开关 " + ((j.gfix|0) !== 0 ? "开" : "关（完全照收）") + "\n" +
-            // 1.0.03：开机就看这三态，一眼分辨「没接飞控」和「LEDLOW 把数据掐了」
-            "[FC  ] 灯效模式 " + ((j.fcctl|0) !== 1 ? "不接管 · 模式 1~9 一直亮"
-                     : ((j.fclive|0) === 1 ? "飞控在发数据 · 允许亮 · 显示当前模式"
-                     : ((j.lnhi|0) === 1 ? "未接飞控（线悬空）· 允许亮 · 本地灯效照跑"
-                                          : "飞控静默（线被驱低）· LEDLOW 生效 · 一律全黑"))) + "\n" +
+            // 1.0.03 三态 + 1.1.08 握手：一眼分清「没接飞控」「LEDLOW 掐数据」「还没握手」
+            "[FC  ] 灯效模式 " + ((j.fcctl|0) !== 1 ? "总开关已关 · 不看飞控"
+                     : ((j.fchs|0) !== 1 ? "未握手 · 本地灯效独立（拨两次遥控开关接管）"
+                     : ((j.fclive|0) === 1 ? "已接管 · 飞控在发数据 · 显示当前模式"
+                     : ((j.lnhi|0) === 1 ? "已接管 · 未接飞控（线悬空）· 本地灯效照跑"
+                                          : "已接管 · 飞控静默（线被驱低）· LEDLOW 生效 · 一律全黑")))) + "\n" +
             "[BOOT] " + (j.boot||"?") + "\n" +
             "[BOOT] 复位 " + rsn + lastSt;
   if(dbgOn && !logPaused) $("logbox").textContent = logText;
