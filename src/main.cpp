@@ -1132,7 +1132,7 @@ extern "C" void app_main(void) {
                 // 1.1.02：相位按「本帧实际经过的时间」推进，而不是每帧固定 +1。
                 //   fxPeriodMs() 毫秒走完 0~999 一圈，与网页 per 同步；用实测 elapsed
                 //   （不是 fxIntervalMs）：主循环偶尔卡顿时动画不会跟着变慢。
-                s_fxPhase = (int)(((int64_t)s_fxPhase * 1000 +
+                s_fxPhase = (int)(((int64_t)s_fxPhase +
                                    (int64_t)fxElapsed * 1000 / fxPeriodMs()) % 1000);
                 renderEffect(s_strip, s_stripLen, s_mode, COLORS[s_colorIdx], s_fxPhase);
                 applyBrightness(s_strip, s_stripLen, brightScale());
