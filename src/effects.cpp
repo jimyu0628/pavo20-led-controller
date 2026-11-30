@@ -110,12 +110,16 @@ static void fxGuide(RGB* out, int n, const RGB& c, float ph) {
     }
 }
 
-// mode 6: 双跳爆闪 —— 整条同步「闪两下 + 长灭」循环。
-//   一周期 ph∈[0,1)：0~0.12 亮、0.12~0.20 灭、0.20~0.32 亮、其余长灭。
-//   速度仍由 fxPeriodMs() 决定（一圈时长），爆闪节奏随速度整体缩放。
+// mode 6: 爆闪 —— 整条同步「闪两下 + 长停顿」循环。
+//   1.1.07：档位改叫「间隔」，只控制两轮之间的长停顿；闪光两下的时长固定：
+//     0~124ms 亮、124~207ms 灭、207~332ms 亮、332ms~周期末 长停顿。
+//   65 档时长停顿 = 704ms（总周期 1036ms），与改版前完全一致。
+//   用绝对毫秒而非相位比例，才不会「调间隔把闪光也拉长/缩短」。
 //   与网页 px() 的 case 6 逐字对应，别只改一处。
-static void fxDoubleFlash(RGB* out, int n, const RGB& c, float ph) {
-    bool on = (ph < 0.12f) || (ph >= 0.20f && ph < 0.32f);
+static void fxDoubleFlash(RGB* out, int n, const RGB& c, float ph,
+                          uint32_t periodMs) {
+    float ms = ph * (float)periodMs;
+    bool on = (ms < 124.0f) || (ms >= 207.0f && ms < 332.0f);
     for (int i = 0; i < n; i++) out[i] = on ? c : RGB();
 }
 
@@ -150,7 +154,8 @@ static void fxRainbow2(RGB* out, int n, const RGB& c, float ph) {
 }
 
 // ---------- 总入口 ----------
-void renderEffect(RGB* out, int n, int mode, const RGB& color, int phase) {
+void renderEffect(RGB* out, int n, int mode, const RGB& color, int phase,
+                  uint32_t periodMs) {
     // 网页里「颜色=关」强制 v=0，对彩虹模式同样有效（彩虹色相来自位置，不看颜色）
     if (mode >= 7 && color.r == 0 && color.g == 0 && color.b == 0) {
         for (int i = 0; i < n; i++) out[i] = RGB();
@@ -163,7 +168,7 @@ void renderEffect(RGB* out, int n, int mode, const RGB& color, int phase) {
         case 3: fxMarquee(out, n, color, ph); break;
         case 4: fxMarquee2(out, n, color, ph); break;
         case 5: fxGuide(out, n, color, ph); break;
-        case 6: fxDoubleFlash(out, n, color, ph); break;
+        case 6: fxDoubleFlash(out, n, color, ph, periodMs); break;
         case 7: fxRainbowBreath(out, n, color, ph); break;
         case 8: fxRainbowFlow(out, n, color, ph); break;
         case 9: fxRainbow2(out, n, color, ph); break;

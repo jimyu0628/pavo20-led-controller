@@ -464,14 +464,14 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
 
     <!-- 速度 -->
     <section class="panel" data-k="spd">
-      <div class="phead"><span class="pt">速度</span><span class="pv" id="vSpd">—</span></div>
+      <div class="phead"><span class="pt" id="spdTitle">速度</span><span class="pv" id="vSpd">—</span></div>
       <div class="rail" id="railSpd">
         <div class="rt"><div class="rf"></div><div class="rticks"></div><div class="rk"></div></div>
         <div class="rb">—</div>
-        <div class="ends"><span>很慢</span><span>很快</span></div>
+        <div class="ends" id="spdEnds"><span>很慢</span><span>很快</span></div>
       </div>
       <div class="chips three" id="chSpd"></div>
-      <div class="tip"><span>·</span><span>常亮模式不用速度；呼吸、跑马、彩虹类才看得出差别。</span></div>
+      <div class="tip"><span>·</span><span id="spdTip">常亮模式不用速度；呼吸、跑马、彩虹类才看得出差别。</span></div>
     </section>
 
     <!-- 颜色（只点选） -->
@@ -771,7 +771,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
 
 <script>
 /* ================= 固件侧的常量与状态 ================= */
-var MODES = ["Betaflight","常亮","呼吸","跑马","双边跑马","导向","双跳爆闪","彩虹呼吸","彩虹渐变","双边彩虹"];
+var MODES = ["Betaflight","常亮","呼吸","跑马","双边跑马","导向","爆闪","彩虹呼吸","彩虹渐变","双边彩虹"];
 
 /* 顺序必须与 effects.cpp 的 COLORS[] 一致：白红黄蓝绿青品红、关闭 */
 var COLORS = [
@@ -814,10 +814,14 @@ function spdLabel(v){
   if(v < 85) return "快";
   return "很快";
 }
+/* 1.1.07：模式 6「爆闪」的档位 = 两轮之间的长停顿时长（ms）。
+   65 档 = 704ms，与改版前一致；公式须与固件 fxPeriodMs() 逐字相同。 */
+function gapMs(v){ return Math.max(64, Math.min(1054, 704 + (v - 65) * 10)); }
+function isFlash(){ return st.mode === 6; }
 function tabVal(k){
   if(k === "mode")   return MODES[st.mode] || "—";
   if(k === "bright") return st.bright + "%";
-  if(k === "spd")    return st.spd + "";
+  if(k === "spd")    return isFlash() ? (gapMs(st.spd) + "ms") : (st.spd + "");
   if(k === "color")  return COLORS[st.color] ? COLORS[st.color].n : "—";
   return st.count + "";
 }
@@ -1097,12 +1101,25 @@ function syncAll(){
 
   $("pvMode").textContent = MODES[st.mode] || "—";
   $("pvDesc").innerHTML = (dirtyCache.length ? "<b>预演中</b> · " : "") +
-      "亮度 " + st.bright + "% · 速度 " + st.spd + " · " + st.count + " 颗 · " +
-      (COLORS[st.color] ? COLORS[st.color].n : "—");
+      "亮度 " + st.bright + "% · " + (isFlash() ? "间隔 " + gapMs(st.spd) + "ms" : "速度 " + st.spd) +
+      " · " + st.count + " 颗 · " + (COLORS[st.color] ? COLORS[st.color].n : "—");
 
   $("vMode").textContent   = MODES[st.mode] || "—";
   $("vBright").textContent = st.bright + "%";
-  $("vSpd").textContent    = spdLabel(st.spd) + " " + st.spd;
+  $("vSpd").textContent    = isFlash() ? (gapMs(st.spd) + "ms") : (spdLabel(st.spd) + " " + st.spd);
+  // 1.1.07：爆闪模式下速度面板改叫「间隔」，提示同步切换
+  $("spdTitle").textContent = isFlash() ? "间隔（停顿）" : "速度";
+  $("spdEnds").innerHTML    = isFlash() ? "<span>短</span><span>长</span>"
+                                        : "<span>很慢</span><span>很快</span>";
+  $("spdTip").textContent   = isFlash()
+      ? "闪两下后停多久 —— 65 档约 0.7 秒，闪光节奏本身不变。"
+      : "常亮模式不用速度；呼吸、跑马、彩虹类才看得出差别。";
+  // 常用档按钮的文字：爆闪时「慢/中/快」改「短/中/长」（档位值不变，仍 10/50/90）
+  var spdBtns = $("chSpd").children;
+  if(spdBtns.length === 3){
+    var labs = isFlash() ? ["短","中","长"] : ["慢","中","快"];
+    for(i=0;i<3;i++) spdBtns[i].textContent = labs[i];
+  }
   $("vColor").textContent  = COLORS[st.color] ? COLORS[st.color].n : "—";
   $("vCount").textContent  = st.count + " 颗";
 
@@ -1664,7 +1681,11 @@ setInterval(function(){
 
 /* ================= 灯带预览（Canvas） ================= */
 function px(i, n, t){
-  var per  = Math.max(300, 2400 - st.spd * 21);
+  // 1.1.07：模式 6「爆闪」的档位控制「两轮之间的长停顿」，闪光两下固定时长。
+  //   停顿 = clamp(704 + (档位-65)*10, 64, 1054) ms；65 档 = 704ms
+  //   总周期 = 332ms 闪光 + 停顿；与固件 fxPeriodMs() 完全同式。
+  var gap6 = Math.max(64, Math.min(1054, 704 + (st.spd - 65) * 10));
+  var per  = st.mode === 6 ? (332 + gap6) : Math.max(300, 2400 - st.spd * 21);
   var ph   = (t % per) / per;
   var d    = Math.max(1, n - 1);
   var c    = COLORS[st.color] || COLORS[0];
@@ -1699,8 +1720,9 @@ function px(i, n, t){
       break;
     }
     case 6: {
-      // 双跳爆闪：闪两下 + 长灭，与固件 fxDoubleFlash 逐字对应
-      v = (ph < 0.12 || (ph >= 0.20 && ph < 0.32)) ? 1 : 0;
+      // 爆闪：闪光两下固定 124/83/124ms，其余是长停顿（由档位控制）
+      var ms6 = ph * per;
+      v = (ms6 < 124 || (ms6 >= 207 && ms6 < 332)) ? 1 : 0;
       break;
     }
     case 7:
@@ -2008,7 +2030,7 @@ makeRail({
   ticks:[1,25,50,75,100],
   get:function(){ return st.spd; },
   set:function(v){ st.spd = v; },
-  fmt:function(v){ return spdLabel(v) + " " + v; }
+  fmt:function(v){ return isFlash() ? (gapMs(v) + "ms") : (spdLabel(v) + " " + v); }
 });
 
 /* 灯带长度轨道：刻度按上限均分。上限以设备报的 maxc 为准 ——

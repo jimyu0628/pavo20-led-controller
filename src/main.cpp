@@ -287,6 +287,16 @@ static int s_fxPhase = 0;  // 1.1.02：归一化相位 0~999（原为帧计数�
 // 网页按这个周期用 requestAnimationFrame 连续推进；固件改成按真实经过时间推进相位，
 // 于是「web 预览」和「灯带实物」速度一致：同一速度下都是每 per 毫秒跑完一圈。
 static uint32_t fxPeriodMs() {
+    // 1.1.07：模式 6「爆闪」例外 —— 这个档位控制的是「两轮之间的长停顿」，
+    // 不是整圈速度。闪光两下固定共 332ms，停顿由档位决定：
+    //   停顿 = 704 + (档位-65)*10 ms，裁到 64~1054ms；65 档 = 704ms。
+    // 所以 65 档总周期 = 332+704 = 1036ms ≈ 旧式 2400-65*21=1035ms，无缝衔接。
+    if (s_mode == 6) {
+        int gap = 704 + (s_speedPct - 65) * 10;
+        if (gap < 64) gap = 64;
+        if (gap > 1054) gap = 1054;
+        return (uint32_t)(332 + gap);
+    }
     int per = 2400 - s_speedPct * 21;
     return (per < 300) ? 300u : (uint32_t)per;
 }
@@ -757,7 +767,7 @@ void webApplyNow() {
         refreshStrip();
     } else {
         s_fxDimmed = false;
-        renderEffect(s_strip, s_stripLen, s_mode, COLORS[s_colorIdx], s_fxPhase);
+        renderEffect(s_strip, s_stripLen, s_mode, COLORS[s_colorIdx], s_fxPhase, fxPeriodMs());
         applyBrightness(s_strip, s_stripLen, brightScale());
         refreshStrip();
     }
@@ -1141,7 +1151,7 @@ extern "C" void app_main(void) {
                 //   （不是 fxIntervalMs）：主循环偶尔卡顿时动画不会跟着变慢。
                 s_fxPhase = (int)(((int64_t)s_fxPhase +
                                    (int64_t)fxElapsed * 1000 / fxPeriodMs()) % 1000);
-                renderEffect(s_strip, s_stripLen, s_mode, COLORS[s_colorIdx], s_fxPhase);
+                renderEffect(s_strip, s_stripLen, s_mode, COLORS[s_colorIdx], s_fxPhase, fxPeriodMs());
                 applyBrightness(s_strip, s_stripLen, brightScale());
                 refreshStrip();
             }
