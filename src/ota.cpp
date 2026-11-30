@@ -9,7 +9,7 @@
 
 // v32.39d = **完全相同的 v32.39 解码/判决逻辑**，只额外加两行诊断打印
 //   （前 8 颗 RGB / 本帧高位直方图）。d 后缀就是提醒：这一版不是新判据，是取证。
-static const char* OTA_VER = "1.1.01"; // 版本号唯一来源；1.1.00 起：无线改为双击上电开启
+static const char* OTA_VER = "1.1.02"; // 版本号唯一来源；1.1.02：灯效9种效果与网页预览统一时间模型
 
 const char* otaVersion() { return OTA_VER; }
 
