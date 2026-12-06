@@ -59,7 +59,19 @@ void fcRxFrontHex(char* buf, int buflen);
 void fcRxHistStr(char* buf, int buflen);
 void fcRxHistWinStr(char* buf, int buflen);   // v32.39e：跨帧累计直方图，读后清零
 void fcRxWidthRle(char* buf, int buflen);     // v32.39e：本帧前96位位宽RLE（50ns单位）
+void fcRxEdgeRle(char* buf, int buflen);      // 1.1.10：本帧前96位原始边沿RLE（H高L低=判据 ×个数）
 void fcRxFbStr(char* buf, int buflen);        // v32.39e：帧分桶 黑/中间/数据，读后清零
+
+// ---- 1.1.09：模式 0 透明转发调试快照 ----
+// 这两路与 pollFcInput 的 RGB 输出取自**同一帧**（在取帧临界区内一起填）：
+//   raw    = 飞控线上原始字节流（n*3，未经色序映射；帧头残位已补齐成第 0 颗）
+//            照这个顺序编码发出去 = 原码直出，不经过本板任何语义加工
+//   mapped = 同一帧按 s_rxOrder 映射后的 RGB（供 web 预览对照，和 BF 预览同色）
+int  fcRxRawFrame(uint8_t* raw, int maxLeds);      // 返回帧颗数；raw 至少 maxLeds*3 字节
+void fcRxRawHex(char* buf, int buflen);            // 前 8 颗原始字节 hex（"RRGGBB …"）
+void fcRxOnePos(char* buf, int buflen);            // 1.1.14：本帧前 24 个 1 码的 bit 序号
+int  fcRxHeadExact();                              // 1.1.14：1=RMT 帧头可信（不做残位补偿）
+void fcRxMappedHex(char* buf, int buflen);         // 全部颗的映射后 RGB hex（连续 6 字符/颗）
 
 // 诊断统计（主循环心跳打印用）
 extern volatile uint32_t g_rxFrames;   // 已上屏的帧数
@@ -67,6 +79,7 @@ extern volatile uint32_t g_rxLastLeds; // 最近一帧解出的灯珠数
 extern volatile uint32_t g_rxDone;     // 进入 ISR 并开始采集的次数
 extern volatile uint32_t g_rxSyms;     // 累计解码 bit 数
 extern volatile uint32_t g_rxDrop;     // 线常高直接放弃的次数
+extern volatile uint32_t g_rxHeadBad;  // 1.1.14：帧头不齐（帧中途起收）被丢弃的帧数
 extern volatile uint32_t g_rxFrameEnd; // 收完整帧的总次数
 extern volatile uint32_t g_rxLedAtEnd; // 最近一次帧完成时的灯数
 extern volatile uint32_t g_rxBad;      // 帧内出现「高电平短到不可能」的帧数（干扰指标）

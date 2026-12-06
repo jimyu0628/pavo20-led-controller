@@ -69,6 +69,47 @@ static const char* stageName(uint32_t st) {
         default:           return "未知";
     }
 }
+
+// ---------- 1.2.01：复位原因中文化 ----------
+// 之前 BOOT 行只打数字，现场要回头查「9 是什么」。9 = 掉压（BROWNOUT），
+// 正是「手机连上瞬间掉线、热点消失」最可能的那个原因，必须一眼能认。
+static const char* resetReasonName(int rr) {
+    switch (rr) {
+        case 0:  return "未知";
+        case 1:  return "上电";
+        case 2:  return "外部引脚";
+        case 3:  return "软件重启";
+        case 4:  return "异常崩溃";   // PANIC：空指针/越界/断言失败
+        case 5:  return "中断看门狗";
+        case 6:  return "任务看门狗";
+        case 7:  return "看门狗";
+        case 8:  return "深睡唤醒";
+        case 9:  return "掉压";       // BROWNOUT：供电跌到阈值以下
+        case 10: return "SDIO";
+        case 11: return "USB";
+        case 12: return "JTAG";
+        case 13: return "eFuse";
+        case 14: return "电源毛刺";
+        case 15: return "CPU锁定";
+        default: return "其它";
+    }
+}
+
+// 1.2.01：异常复位 → 红灯闪码，把原因「写在现场」
+//   为什么需要：崩完复位后热点不会自己回来（双击标志已被清掉），手机连不上、
+//   串口也未必接着，现场什么证据都没有。但灯带一定在。
+//   开机自检（绿灯）之后补一段红闪，数闪几下就知道上次怎么死的：
+//     1 = 掉压   2 = 看门狗   3 = 异常崩溃   4 = 其它复位
+//   正常上电/我们主动重启时不闪，不影响日常使用。
+static int abnormalBlinkCode(int rr) {
+    switch (rr) {
+        case 9:  return 1;                 // 掉压
+        case 5: case 6: case 7: return 2;  // 看门狗
+        case 4:  return 3;                 // PANIC
+        case 2: case 14: return 4;         // 外部引脚 / 电源毛刺
+        default: return 0;
+    }
+}
 // ---------- 时间工具 ----------
 static uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void delayMs(uint32_t ms) {
@@ -173,9 +214,17 @@ static int s_calCount = STRIP_DEFAULT_LEDS;   // 标定过程中的计数
 // v32.23：飞控侧 LED 字节顺序（0=GRB 1=RGB 2=BRG 3=RBG 4=GBR 5=BGR），断电记忆
 // v32.27：出厂默认改成 5(BGR) —— 这台飞控 + 这条灯带实测只有 BGR 颜色才对
 static int s_fcOrder = 5;
-// v32.32：BLE 广播开关（0=关，默认）。C3 单射频，BLE 广播会打断灯带数据流 → 频闪；
-// 只有要用手机 App 蓝牙调参时才需要开。断电记忆。
+// v32.32：BLE 广播开关 0/1，断电记忆。
+//   1.3.03 起：双击上电开无线时**强制置 1**（与 WiFi 热点同时开），所以开机后
+//   「连接」页看到的就是「广播中」。用户在页面上关掉仍会记住，但下次双击上电又会开。
 static int s_bleAdv = 0;
+// 1.2.01：WiFi 发射功率（dBm）。原版写死 10dBm（40×0.25dBm）。
+//   现场「手机连上瞬间就掉线、热点从此消失」高度指向供电跌压（AP 从只发 beacon
+//   变成握手+DHCP+ACK 的那一下是整机电流跃升点）。默认降到 5dBm 有两个作用：
+//   ① 直接把峰值电流压下来，若掉线消失即验证供电假设；② 仍足够几米内的手机连接。
+//   网页里可 5/7/10/13/17/20 逐档调，断电记忆。若调到 5 手机搜不到/连不上，
+//   说明这档太低——用串口或换回 1.2.00 把它调高。
+static int s_txPwrDbm = 5;
 // 灯带显示缓冲 + 实际显示长度
 static RGB s_strip[STRIP_MAX_LEDS];
 static int s_stripLen = STRIP_DEFAULT_LEDS;
@@ -184,6 +233,12 @@ static int s_stripLen = STRIP_DEFAULT_LEDS;
 // 一旦切到灯效模式必须立刻清掉，否则灯效渲染（主循环第 4 步）会被永久跳过。
 static bool s_fcActive = false;   // true=飞控正在接管显示（仅飞控模式）
 static bool s_fcBlanked = false;  // v32.35：已因信号丢失灭过灯（避免每秒重复清屏）
+// 1.3.01：模式 0 空闲心跳 —— 没飞控数据时整条黑，但每 2 秒让最后一颗极暗蓝闪 60ms。
+//   纯黑用户分不清「在等飞控」和「板子坏了」；有心跳就一眼看出板子还活着。
+static uint32_t s_hbOnMs   = 0;   // 心跳「亮」的起点（0=当前没亮）
+static uint32_t s_hbNextMs = 0;   // 下一次心跳的时刻
+#define HB_PERIOD_MS  2000u
+#define HB_ON_MS        60u
 static uint32_t s_lastFcMs = 0;   // 最后一次有效飞控帧时间（只认「已解出并上屏」的帧）
 // ---------- 1.0.03：开关判据换成「飞控在不在发数据」+ 空闲电平 ----------
 // 【需求】① 不接飞控 → 本板独立工作，模式 1~9 照常亮；
@@ -205,27 +260,62 @@ static uint32_t s_lastFcMs = 0;   // 最后一次有效飞控帧时间（只认�
 //       收到帧就立刻关窗，开销是每 400ms 里 1~2ms，SPI+DMA 输出不受影响。
 #define FC_SNIFF_MS       400u   // 灯效模式多久嗅探一次
 #define FC_SNIFF_WIN_MS    60u   // 一次嗅探最多开窗多久（BF 帧率 30~100Hz，一帧必到）
-#define FC_LIVE_HOLD_MS  1200u   // 这么久没收到帧 = 飞控不在发数据 → 再看空闲电平判 ②/③
+#define FC_LIVE_HOLD_MS  1200u   // 未接管时的判灭窗：这么久没收到帧 = 飞控不在发数据 → 再看空闲电平判 ②/③
+// ---------- 1.3.02：关灯响应（判灭窗）分档 ----------
+// 【现场问题】握手成功后拨 LEDLOW「关」，灯带要过一会儿才黑，而拨「开」几乎立刻亮 —— 不对称。
+// 【根因】「关」要等静默超过判灭窗；判灭窗原本恒为 1200ms，且灯效模式每 400ms 才嗅探一帧，
+//   s_ledLowMs 本身就带 0~400ms 抖动，只能留大余量。模式 0 更慢：1s 释放接管 + 2.5s 灭灯。
+// 【1.3.02 做法】① 已接管（握手成功）后，模式 1~9 也**常开采集**（与模式 0 同负载，已被现场验证
+//   能长期跑），s_ledLowMs 每帧（约 70ms）刷新 → 静默不再抖；② 判灭窗改成分档，默认 350ms
+//   （跨 5 帧，安全），快速档 250ms（跨 3~4 帧），保守档 1200ms（老行为，怕干扰可切）；
+//   ③ 模式 0 在 LEDLOW 生效时用同一档位释放/灭灯，不再等 1s + 2.5s。
+//   代价：接管后 CPU/中断负载略升（约 14 帧/秒 × 1~2ms ≈ 3%），不接飞控时完全不受影响。
+#define FC_DIM_FAST_MS    250u   // 档位 0：快（跨 3~4 帧）
+#define FC_DIM_STD_MS     350u   // 档位 1：标准（默认，跨 5 帧）
+#define FC_DIM_SAFE_MS   1200u   // 档位 2：保守（老行为）
+static const uint16_t DIM_HOLD_MS[3] = { FC_DIM_FAST_MS, FC_DIM_STD_MS, FC_DIM_SAFE_MS };
+static uint8_t s_dimIdx = 1;     // NVS: "dimw"，0/1/2
 static int  s_fcCtl     = 1;     // 1=允许飞控 LEDLOW 接管（默认开），0=完全不理飞控
                                  // 注意：1.1.08 起这只是「总使能」，真正接管还要 s_fcHandshake 命中
 static bool s_ledLow    = false; // 飞控 LEDLOW 是否生效：true = 一律全黑（判据见上面的 ②）
                                  // 开机先当 false：还没确认「飞控在、且不发数据」之前不该黑着
-// ---------- 1.1.08：飞控遥控「拨两次开关」握手 ----------
-// 【需求】默认开机跑本地灯效（模式 1~9），飞控开关暂时不接管；用户拨动两次遥控上的
-//   LEDLOW 开关（一个来回 = s_ledLow 翻转 2 次）后，才算「飞控遥控接管有效」，
-//   此后所有模式的亮灭都受飞控 LEDLOW 控制。掉电不记忆——每次上电都要重新拨两次。
-// 【为什么用翻转次数】拨一次「关」→ 飞控停发 → 1.2s 后 s_ledLow=true（第 1 次翻转）；
-//   拨回「开」→ 飞控恢复发数据 → s_ledLow=false（第 2 次翻转）。一个来回正好 2 次。
-// 【不写 NVS】握手状态只在本次开机有效，跟 DEFAULT_MODE 的「默认本地」语义一致。
-static bool     s_fcHandshake   = false; // true=飞控已接管灯带开关（拨两次命中）
-static bool     s_hsPrevLedLow  = false; // 上次 LEDLOW 电平，检测翻转用
-static uint8_t  s_hsFlipCount   = 0;     // 宽限期后累计翻转次数
-static uint32_t s_hsFirstFlipMs = 0;     // 第一次翻转时刻（窗口起点）
+// ---------- 1.1.08 起：飞控遥控「拨开关」握手；1.3.01 改为「配对式 + 短窗」 ----------
+// 【需求】默认开机跑本地灯效（模式 1~9），飞控开关暂时不接管；拨动遥控上的 LEDLOW
+//   开关两个来回后，才算「飞控遥控接管有效」，此后所有模式亮灭都受飞控控制。
+//   掉电不记忆——每次上电都要重新拨。
+// 【1.3.01 为什么改】原来直接用 s_ledLow 翻转计数，而 s_ledLow 的判灭窗是 FC_LIVE_HOLD_MS
+//   =1200ms（那是给渲染防抖用的），于是「关」必须停满 1.2 秒才算一次；用户快速拨
+//   根本计不上，现场误以为信号坏了（实际是节奏问题）。
+//   现在握手用**独立短窗** FC_HS_HOLD_MS=350ms（约 4~5 个帧空档）判「关」，并且要求
+//   「关 → 连续恢复收到 3 帧」成对才算一个来回（防丢帧误计），两个来回且全程 6 秒内
+//   完成才接管。渲染用的判灭窗仍是 1200ms，完全不动。
+static bool     s_fcHandshake   = false; // true=飞控已接管灯带开关（拨两个来回命中）
+static uint8_t  s_hsPairCount   = 0;     // 已完成的「关→恢复」来回数
+static bool     s_hsSawOff      = false; // 正处在「看到关、等恢复」状态
+static bool     s_hsGiveUp      = false; // 本次断开已被判成「真关灯」，收到帧前不再计数
+static uint8_t  s_hsRecoverN    = 0;     // 恢复后连续收到的帧数
+static uint32_t s_hsLastFcMs    = 0;     // 上次计帧用的 s_lastFcMs（判「又来了一帧」）
+static uint32_t s_hsFirstOffMs  = 0;     // 第一个「关」的时刻（窗口起点，0=未开始）
 static uint32_t s_hsBootMs      = 0;     // 本次开机时刻（宽限期起点）
-#define FC_HS_GUARD_MS   3000u   // 开机宽限：这段时间的 LEDLOW 自然稳定不算翻转
-#define FC_HS_WIN_MS    10000u  // 两次翻转须在 10 秒内完成（一个来回）
+#define FC_HS_GUARD_MS   3000u   // 开机宽限：这段时间的 LEDLOW 自然稳定不算操作
+#define FC_HS_HOLD_MS     350u   // 握手专用判灭窗：静默超过这么久就算一次「关」
+#define FC_HS_RECOVER_MS  150u   // 静默回落到这个值以下 = 飞控恢复发帧
+#define FC_HS_RECOVER_N     3    // 连续收到这么多帧才算「恢复」（约 200ms）
+#define FC_HS_ROUNDS        2    // 需要两个来回（防「飞行中正常关一下灯」误触）
+#define FC_HS_OFF_MAX_MS 3500u   // 单次「关」最长 3.5 秒；超过 = 真关灯，本次放弃
+#define FC_HS_SPAN_MS   12000u   // 第一个「关」到成局须在 12 秒内（慢速两轮约 8 秒也够）
 static bool s_fxDimmed  = false; // 上一次输出是「因 LEDLOW 全灭」（只为少刷几帧）
 static uint32_t s_ledLowMs = 0;  // 最后一次收到飞控帧的时刻
+// 1.3.02：当前生效的判灭窗。未接管固定 1200ms（不影响本地灯效）；接管后按用户档位。
+static uint32_t dimHoldMs() {
+    return (uint32_t)DIM_HOLD_MS[(s_dimIdx < 3) ? s_dimIdx : 1];
+}
+static bool fcControlled() {          // 飞控真的在管亮灭（总开关开 + 已握手）
+    return (s_fcCtl && s_fcHandshake);
+}
+static uint32_t liveHoldMs() {        // 判「飞控还在发数据」用的窗
+    return fcControlled() ? dimHoldMs() : (uint32_t)FC_LIVE_HOLD_MS;
+}
 static uint32_t s_sniffNextMs  = 0; // 下次开嗅探窗的时刻
 static uint32_t s_sniffUntilMs = 0; // 本次嗅探窗的关闭时刻（0=窗口没开）
 // 1.0.03：空闲电平采样（分辨 ②/③）。每 100ms 采一次，连续 3 次同向才算数。
@@ -353,13 +443,22 @@ static void loadPrefs() {
         s_brightPct = BRIGHT_STEPS[(oi < BRIGHT_COUNT) ? oi : 2];
     }
     s_calibCount = nvsGetU16("calib", STRIP_DEFAULT_LEDS);
-    s_fcOrder    = nvsGetU8("ford", 5);   // v32.27：飞控字节顺序，默认 BGR
-    if (s_fcOrder < 0 || s_fcOrder > 5) s_fcOrder = 5;
+    s_fcOrder    = nvsGetU8("ford", 0);   // 1.1.14：默认改回 GRB（WS2812 线上本来就是 GRB；
+                                          //   RMT 硬件解码出来的是线上原序，按 GRB 映射才与实物同色）
+    if (s_fcOrder < 0 || s_fcOrder > 5) s_fcOrder = 0;
     s_bleAdv     = nvsGetU8("bleen", 0);  // v32.32：BLE 广播开关，默认关
     s_fcCtl      = nvsGetU8("fcctl", 1);  // v32.36：灯效模式受飞控开关控制，默认开
     if (s_fcCtl) s_fcCtl = 1;
     s_gfix       = nvsGetU8("gfix", 1);   // v32.37：抑制单颗跳变，默认开
     if (s_gfix) s_gfix = 1;
+    // 1.2.01：发射功率（dBm）。老固件没有这个键 → 默认 5dBm（保热点优先）；
+    //   超出 5~20 的脏值直接夹回来，避免把射频配置成非法值导致 AP 起不来。
+    s_txPwrDbm   = nvsGetU8("txp", 5);
+    if (s_txPwrDbm < 5)  s_txPwrDbm = 5;
+    if (s_txPwrDbm > 20) s_txPwrDbm = 20;
+    // 1.3.02：关灯响应档位（0 快 / 1 标准 / 2 保守），默认标准 350ms
+    s_dimIdx     = nvsGetU8("dimw", 1);
+    if (s_dimIdx > 2) s_dimIdx = 1;
     fcSetRxOrder(s_fcOrder);
     if (s_mode < 0 || s_mode >= MODE_COUNT) s_mode = DEFAULT_MODE;
     if (s_colorIdx < 0 || s_colorIdx >= COLOR_COUNT) s_colorIdx = 0;
@@ -380,6 +479,8 @@ static void savePrefs() {
     nvsPutU8("bleen", (uint8_t)s_bleAdv);
     nvsPutU8("fcctl", (uint8_t)s_fcCtl);
     nvsPutU8("gfix", (uint8_t)s_gfix);
+    nvsPutU8("txp",  (uint8_t)s_txPwrDbm);   // 1.2.01：发射功率，断电记忆
+    nvsPutU8("dimw", (uint8_t)s_dimIdx);     // 1.3.02：关灯响应档位，断电记忆
 }
 // ---------- 显示 ----------
 static void refreshStrip() {
@@ -411,6 +512,10 @@ static uint8_t s_peakLowRun = 0;   // v32.30：连续「本帧比峰值少」的
 //   只有末端两三颗在变 —— 肉眼就是「画面停住了」。
 #define FC_PEAK_JUMP_MAX  8
 static uint8_t s_peakJumpRun = 0;  // v32.35：连续「比基准多太多」的帧数
+// 1.1.09【备用】此函数已不在主路径调用：模式 0 改为原码直出（见下方收帧分支）。
+//   保留整段映射逻辑（比例/帧头对齐/暗切/孤立抑制）—— 若透明转发对照完要恢复
+//   「色序映射后上屏」，把收帧分支换回 mapFcToStrip(frame) 即可，不必重写。
+__attribute__((unused))
 static void mapFcToStrip(const FcFrame& frame) {
     int ratio = currentRatio();
     int have = frame.count;
@@ -444,7 +549,13 @@ static void mapFcToStrip(const FcFrame& frame) {
     //   少掉的是**帧头**，帧尾永远对齐。所以本帧第 j 颗其实是飞控的第 (off+j) 颗，
     //   而旧代码直接把它当成第 j 颗 —— 每帧「少几颗」不一样，整条图案就左右平移
     //   1~3 颗，肉眼看着就是抖动/跳格；比例 1:2 时平移还会被放大成明暗跳变。
-    int off = s_fcPeak - have;
+    // 1.2.00【RMT 下这段必须关掉】
+    //   这套「帧头丢了几颗」的前提是软件测宽（GPIO 忙等）从帧中间起收。RMT 是硬件
+    //   从第一个上升沿开始记，第 0 颗永远是飞控的第 0 颗；多出来的位在**帧尾**。
+    //   此时再按 (peak-have) 去右移，等于每帧都把画面平移几颗 —— 反而制造抖动。
+    //   所以 s_headExact（RMT 路径）下 off 恒为 0，帧尾不足的颗数由下面按 have 截断。
+    // fcRxHeadExact()：1 = 硬件从第一个边沿收帧（RMT），帧头不可能丢位 → 不右移
+    int off = fcRxHeadExact() ? 0 : (s_fcPeak - have);
     if (off < 0) off = 0;
     // v32.35：偏移太离谱 = 这帧不是正常帧尾对齐，宁可扔掉也不要把整条画面冻住
     if (off > FC_PEAK_JUMP_MAX * 2) return;
@@ -624,7 +735,18 @@ int webGetFcCtl()  { return s_fcCtl; }
 // 1.1.08：飞控遥控握手 —— 1=已拨两次开关接管中，0=未握手（本地灯效独立）
 int webGetFcHandshake() { return s_fcHandshake ? 1 : 0; }
 int webGetFcLed()  { return s_ledLow ? 0 : 1; }
-int webGetFcLive() { return ((nowMs() - s_ledLowMs) <= FC_LIVE_HOLD_MS) ? 1 : 0; }
+int webGetFcLive() { return ((nowMs() - s_ledLowMs) <= liveHoldMs()) ? 1 : 0; }
+// 1.3.02：关灯响应档位（0=快 250ms / 1=标准 350ms / 2=保守 1200ms）
+int webGetDim()    { return (int)s_dimIdx; }
+// 1.3.00：握手进度与静默时长 —— 现场不用翻日志就能判「拨动到底有没有被认出来」。
+//   hsf = 已计入的翻转次数（0/1/2）；hsms = 距最近一帧过去多少毫秒。
+//   判据是「静默 > 1200ms 才算 LEDLOW 生效（一次翻转）」，所以拨「关」必须保持 3 秒左右；
+//   拨一下就回，静默不到 1.2s，计数永远 0 —— 这是现场「拨了很多次都没反应」的真正原因。
+int webGetFcHsCount()  { return s_fcHandshake ? (int)FC_HS_ROUNDS : (int)s_hsPairCount; }
+int webGetFcSilentMs() {
+    uint32_t t = nowMs() - s_ledLowMs;
+    return (int)((t > 99999u) ? 99999u : t);
+}
 // 1.0.03：空闲电平 —— 1=线高（未接飞控）0=线低（飞控在线、只是没在发数据）
 int webGetFcLine() { return s_lineHigh ? 1 : 0; }
 // v32.37：单颗跳变抑制。gfix=开关；diff=本帧与上一帧不同的颗数；
@@ -645,6 +767,18 @@ int  webGetRxBitDiff() { return (int)g_rxBitDiff; }
 // 「刚好正常」的采样骗过去，v32.38 的 0 就是这么来的）
 int  webGetRxBitDiffMax() { return (int)s_bdifMax; }
 int  webGetRxBitDiffN()   { return (int)s_bdifN; }
+// 1.1.11【采集链路分层诊断】零帧时唯一能区分「信号没到/中断没挂/窗没开」的三个量。
+//   现场 1.1.10 日志：帧0/残片0/幽灵0，但这些都证明不了 ISR 进没进 —— 因为
+//   g_rxFrag/g_rxGhost 只在 ISR 真进来后才涨，全 0 恰恰说明 ISR 可能一次没进。
+//   · rxdone = 进入 ISR 并开始采集的次数（g_rxDone）
+//   · rxseen = ISR 走到「判帧结束」的次数（g_rxSeen）
+//   · rxact  = 采集窗当前是否开着（fcRxActive）
+//   判读：rxdone=0 且窗开 → GPIO4 无上升沿（接线/飞控没发）；
+//         rxdone>0 但 rxseen=0 → ISR 进了却没走完一帧（边沿/测宽问题）；
+//         窗没开 → 主循环没给采集（模式/互斥问题）。
+int  webGetRxDone() { return (int)g_rxDone; }
+int  webGetRxSeen() { return (int)g_rxSeen; }
+int  webGetRxAct()  { return fcRxActive() ? 1 : 0; }
 // v32.39：输出侧自证 —— 交给 DMA 的字节流校验和 / 与上一帧不同的次数
 unsigned webGetTxSum()    { return (unsigned)g_txSum; }
 int  webGetTxSumChg()     { return (int)g_txSumChg; }
@@ -653,6 +787,38 @@ int  webGetTxResetUs()    { return ledTxResetUs(); }
 int  webGetTest()      { return s_testOn ? 1 : 0; }
 int  webGetRamp()      { return s_rampOn ? 1 : 0; }
 // v32.39：两个自检互斥 —— 同时开着会互相覆盖，谁也看不出结果
+// ---------- 1.2.01：WiFi 发射功率（dBm）----------
+// 现场「手机连上就掉线、热点消失」的最强嫌疑是供电跌压：AP 在手机连上的瞬间
+// 从「只发 beacon」变成「握手 + DHCP + 逐包 ACK」，TX 占空比与峰值电流一起跳。
+// 把功率从 10dBm 降到 5dBm，峰值电流明显下降；若掉线随之消失，供电假设即成立。
+int webGetTxPwr() { return s_txPwrDbm; }
+void webSetTxPwr(int v) {
+    if (v < 5)  v = 5;
+    if (v > 20) v = 20;
+    if (v == s_txPwrDbm) return;
+    s_txPwrDbm = v;
+    savePrefs();
+    // 立即生效。无线没开时返回 NOT_INIT/NOT_STARTED，忽略即可（下次开热点会用新值）
+    esp_err_t e = esp_wifi_set_max_tx_power((int8_t)(s_txPwrDbm * 4)); // 单位 0.25dBm
+    int8_t got = 0;
+    esp_wifi_get_max_tx_power(&got);
+    logMsg("[WiFi] 发射功率 → %d dBm（设置 %s · 实际 %d/4=%d dBm）\n",
+           s_txPwrDbm, (e == ESP_OK) ? "ok" : "fail(无线未开)",
+           (int)got, (int)got / 4);
+}
+
+// 1.3.02：关灯响应档位。只改「判灭窗」，不碰解码/渲染/握手判定；
+//   档位越小，「拨关 → 全黑」越快，但抗丢帧余量越小（250ms≈3~4 帧 / 350ms≈5 帧 / 1200ms≈17 帧）。
+void webSetDim(int v) {
+    if (v < 0) v = 0;
+    if (v > 2) v = 2;
+    if (v == (int)s_dimIdx) return;
+    s_dimIdx = (uint8_t)v;
+    savePrefs();
+    logMsg("[FC] 关灯响应 %ums（拨 LEDLOW 关 → 全黑约 %ums）\n",
+           (unsigned)dimHoldMs(), (unsigned)dimHoldMs());
+}
+
 void webSetRamp(int on) {
     if (on && !s_rampOn) {
         int n = (s_stripLen > 1) ? s_stripLen : 2;   // <2 颗时按 2 算，别除零
@@ -797,6 +963,8 @@ extern "C" void app_main(void) {
         s_prevUpSec = s_markUp;
     }
     stageMark(STAGE_BOOT);
+    wifiCfgRestoreMark();   // 1.2.01：先把「上次无线死在哪个动作」读出来（无线不开也要有）
+    const int rrBoot = (int)esp_reset_reason();   // 1.2.01：读一次，闪码与 BOOT 行共用
     s_hsBootMs = nowMs(); // 1.1.08：握手宽限期起点（开机即记，与双击判定无关）
     nvsInit();
     // 1.1.01：双击上电判定必须在初始化无线之前做 —— 没命中就干脆不启动射频/协议栈
@@ -819,25 +987,33 @@ extern "C" void app_main(void) {
         // 1.1.01：只有「5 秒内二次上电」才启动无线。平时上电就起飞 → 射频、协议栈、
         // httpd、DNS 劫持、TCP 服务全部不初始化，既省 CPU/RAM 也不干扰 2.4G 遥控。
         wifiCfgInit(); // AP 热点 + Web 设置
-        // v32.13：把 WiFi 发射功率从默认 ~20dBm 降到 10dBm（弱供电下保热点）
+        // 1.2.01：发射功率改为可调（v32.13 起写死 10dBm）。默认 5dBm 优先保热点：
+        //   手机连上的一瞬间是整机电流跃升点，功率越低峰值电流越小。
         {
-            esp_err_t tp = esp_wifi_set_max_tx_power(40); // 单位 0.25dBm → 40 = 10dBm
+            esp_err_t tp = esp_wifi_set_max_tx_power((int8_t)(s_txPwrDbm * 4)); // 单位 0.25dBm
             int8_t got = 0;
             esp_wifi_get_max_tx_power(&got);
-            printf("[WiFi] TX 功率：%d/4 = %d dBm（设置 %s）\n",
-                   (int)got, (int)got / 4, tp == ESP_OK ? "ok" : "fail");
+            printf("[WiFi] TX 功率：设置 %d dBm · 实际 %d/4 = %d dBm（%s）\n",
+                   s_txPwrDbm, (int)got, (int)got / 4, tp == ESP_OK ? "ok" : "fail");
         }
+        bleUartSetAdv(true); // 1.3.03：先记「要广播」的意愿（协议栈还没起，只存标志）
         bleUartInit(); // BLE NUS 透传（SpeedyBee App 蓝牙调参）
-        // 1.1.01：临时会话只开 WiFi 热点，蓝牙广播强制关。
-        // C3 单射频，BLE 广播会打断灯带数据流造成频闪；要蓝牙调参再到网页里手动打开。
-        bleUartSetAdv(false);
+        // 1.3.03：双击上电 = WiFi + 蓝牙广播**同时**开（现场要求）。
+        //   旧版这里固定 bleUartSetAdv(false)，而 NVS 里的 bleen 可能还是 1 →
+        //   网页「蓝牙」开关显示开、实际没广播（bleUartState 返回 ble idle），
+        //   必须手动关一次再开才会 adv_start。原因是 bleUartInit 里 nimble 同步回调
+        //   on_sync() 只看 s_advAllowed，而那行 false 把它清掉了。
+        //   现在把意愿提前置 true，on_sync 一就绪就自己广播；NVS 也同步写 1，
+        //   保证开关显示与实际状态一致。要关随时在「连接」页关（只停广播、不卸载协议栈）。
+        s_bleAdv = 1;
+        nvsPutU8("bleen", 1);
         mspTcpInit();  // MSP over TCP 5761，PC 端 BF Configurator 走 WiFi 直连
         s_wifiHint = true;
         s_wifiHintStart = nowMs();
         s_hintLastMs = nowMs() - WIFI_HINT_BLINK_MS; // 开机立刻画第一帧蓝
         s_hintPrevLedLow = s_ledLow;
         s_sessionDeadlineMs = nowMs() + WIFI_SESSION_MS;
-        logMsg("[PWR] 双击上电命中：无线已开，2 分钟无操作自动关闭\n");
+        logMsg("[PWR] 双击上电命中：WiFi 热点 + 蓝牙广播已开，2 分钟无操作自动关闭\n");
     } else {
         logMsg("[PWR] 无线默认关闭（省电/免干扰）：5 秒内断电再上电可开启\n");
     }
@@ -855,23 +1031,48 @@ extern "C" void app_main(void) {
     delayMs(120);
     for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB();
     refreshStrip();
-    // 合并成单行输出：USB 串口在连接后才就绪，开机早期的多条 printf 容易丢失，
+    // 1.2.01：异常复位 → 红闪报原因（掉压=1 下 / 看门狗=2 下 / 崩溃=3 下 / 其它=4 下，各两轮）
+    //   这是唯一不依赖手机、串口、网页的现场证据：崩了以后热点不会自己回来，
+    //   但只要还看得见灯带，就知道上次是被谁弄死的。正常上电不闪。
+    {
+        const int bc = abnormalBlinkCode(rrBoot);
+        if (bc > 0) {
+            for (int round = 0; round < 2; round++) {
+                for (int k = 0; k < bc; k++) {
+                    for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB(90, 0, 0);
+                    refreshStrip();
+                    delayMs(170);
+                    for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB();
+                    refreshStrip();
+                    delayMs(170);
+                }
+                delayMs(500);
+            }
+        }
+    }
     // 单行 + \n 一次性输出，版本/灯数/模式全部可见
     // v32.19：设备名带 MAC 后缀（如 PavoLED-A3），WiFi 热点和 BLE 广播都用它，
     // 飞场里多台同款板子能分清。开机就打印出来，方便确认这台到底是哪个。
-    logMsg("=== 幻彩灯带控制板 %s | 设备名 %s | 灯数=%d 比例=1:%d 模式=%d | 复位原因=%d ===\n",
-           otaVersion(), DEV_NAME, s_calibCount, currentRatio(), s_mode, (int)esp_reset_reason());
+    logMsg("=== 幻彩灯带控制板 %s | 设备名 %s | 灯数=%d 比例=1:%d 模式=%d | 复位原因=%d(%s) ===\n",
+           otaVersion(), DEV_NAME, s_calibCount, currentRatio(), s_mode,
+           rrBoot, resetReasonName(rrBoot));
+    // 1.2.01：把「上次无线死在哪一步」单独打一行——热点消失这类现场，
+    //   复位原因只说「怎么死的」，这一行才说「死在哪」。
+    logMsg("[BOOT] 上次无线落点 %s · 上次阶段落点 %s · 跑了 %us\n",
+           wifiCfgLastMark(), s_prevStage ? stageName(s_prevStage) : "无记录",
+           (unsigned)s_prevUpSec);
     logMsg("build: %s %s | 颜色=%d 速度=%d 亮度=%d%% | LED init=%s err=0x%x\n",
            __DATE__, __TIME__, s_colorIdx, s_speedPct, s_brightPct,
            ledOutOk() ? "OK" : "FAIL", (unsigned)ledOutErr());
     // 开机信息存入 Web 调试区（USB 串口连上较慢错过开机日志时，网页可查看）
-    char bi[512];
+    char bi[768];   // 1.2.01：加了复位原因中文/上次无线落点/发射功率，512 不够（中文 3 字节/字）
     snprintf(bi, sizeof(bi),
-             "版本 %s | 设备名 %s | 灯数 %d | 比例 1:%d | 模式 %d | 飞控色序 %s | build %s %s | 颜色 %d 速度 %d 亮度 %d%% | LED %s | 复位原因 %d | 上次落点 %s · 跑了 %us",
+             "版本 %s | 设备名 %s | 灯数 %d | 比例 1:%d | 模式 %d | 飞控色序 %s | build %s %s | 颜色 %d 速度 %d 亮度 %d%% | LED %s | 复位原因 %d(%s) | 上次落点 %s · 跑了 %us | 上次无线 %s | 发射功率 %ddBm",
              otaVersion(), DEV_NAME, s_calibCount, currentRatio(), s_mode, fcRxOrderName(),
              __DATE__, __TIME__, s_colorIdx, s_speedPct, s_brightPct,
-             ledOutOk() ? "OK" : "FAIL", (int)esp_reset_reason(),
-             s_prevStage ? stageName(s_prevStage) : "无记录", (unsigned)s_prevUpSec);
+             ledOutOk() ? "OK" : "FAIL", rrBoot, resetReasonName(rrBoot),
+             s_prevStage ? stageName(s_prevStage) : "无记录", (unsigned)s_prevUpSec,
+             wifiCfgLastMark(), s_txPwrDbm);
     wifiCfgSetBootInfo(bi);
     uint32_t lastBtnPoll = 0;
     uint32_t lastHbMs = 0;
@@ -1007,9 +1208,23 @@ extern "C" void app_main(void) {
         //    新增一条保护：采集窗不会无限开着 —— 开窗后 200ms 还没收到帧就关窗
         //    并退避 200ms，免得 ISR 一直占着中断把整机拖慢（这也是旧版「死机」的帮凶）。
         bool wantFc = (s_mode == 0 || s_calibrating);
-        // v32.36：灯效模式(1~9)不再完全关掉采集 —— 每 FC_SNIFF_MS 开一个 60ms 的短窗，
-        // 抓一帧只为读「飞控现在要不要亮」。没接线时线上没有边沿，ISR 不进来，
-        // 空窗口不占 CPU；有信号时收到帧就立刻关窗（下面 pollFcInput 里清 s_sniffUntilMs）。
+        // 1.3.02：接管后常开采集 —— 否则 s_ledLowMs 只在每 400ms 的嗅探窗里刷新，
+        //   静默天然抖 0~400ms，判灭窗缩不下来（「关」要 1.2 秒才黑的根源）。
+        if (!wantFc && fcControlled()) wantFc = true;
+        // 1.3.03【快拨握手能成立的前提】：握手期（还没接管）也必须常开采集。
+        //   握手判据是「静默 > FC_HS_HOLD_MS=350ms」，而这个静默来自 s_ledLowMs，
+        //   只在该帧被解出来时刷新。若仍在 400ms 嗅探节奏下，静默天然在 0~400ms 抖：
+        //     · 抖动 >350ms 时会被误当成「关」→ 假计数，两个来回凑不齐 / 乱凑；
+        //     · 恢复要求 <150ms 且连收 3 帧，嗅探窗一次只抓 1~2 帧 → 常常数不满。
+        //   于是「快拨两下」在现场实际不成立（这正是 1.3.01 的口径没能落地的原因）。
+        //   现在只要总开关开着、且本次开机见过帧，就与模式 0 一样常开采集
+        //   （负载 14 帧/秒 × 1~2ms ≈ 3%，模式 0 已长期验证）。
+        //   用 g_rxFrames>0 做门槛：飞控没接/没发数据时仍走下面的短窗嗅探，
+        //   不会每隔 200ms 空开一次窗把「窗口超时」计数刷上去。
+        if (!wantFc && s_fcCtl && (uint32_t)g_rxFrames > 0) wantFc = true;
+        // v32.36：灯效模式(1~9)的兜底嗅探 —— 本次开机还没见过任何帧时用（飞控可能没接、
+        // 也可能 LEDLOW 关着不发数据）。每 FC_SNIFF_MS 开一个 60ms 短窗，
+        // 抓一帧只为确认「飞控在不在发」；一旦见过帧，上面就会切到常开采集。
         if (!wantFc && s_fcCtl) {
             if (s_sniffUntilMs == 0 && (int32_t)(now - s_sniffNextMs) >= 0) {
                 s_sniffUntilMs = now + FC_SNIFF_WIN_MS;
@@ -1065,7 +1280,15 @@ extern "C" void app_main(void) {
                 // 还是旧画面。不清掉的话第一帧会被整片判成「跳变」（邻居也全变），
                 // 白白冻一帧。
                 if (!s_fcActive) resetOutHistory();
-                if (!s_wifiHint) mapFcToStrip(frame); // 1.1.01：蓝闪期间不让飞控画面盖掉提示
+                if (!s_wifiHint) {
+                    // 1.2.00【正式版 · 模式 0 恢复为「飞控灯效上屏」】
+                    //   1.1.09~1.1.15 这一段是原码直出（跳过色序/亮度/比例），
+                    //   只为验证「控制板能不能正确收到并解出 BF 的 WS2812」。
+                    //   现在 RMT 硬件解码已验证通过（两簇干净、帧内位差 0、毛刺 0、
+                    //   改 BF 颜色能对应显示），恢复 1.1.08 的映射路径：
+                    //   色序映射 + 亮度 + 1:2 比例 + 暗切/孤立抑制，全部照旧。
+                    mapFcToStrip(frame);
+                }
                 s_fcActive = true;
                 // v32.36：模式 0 也顺手记一下「飞控开关状态」，这样切到灯效模式的
                 // 那一刻就是对的，不会先亮 0.4 秒再灭。
@@ -1093,24 +1316,58 @@ extern "C" void app_main(void) {
         //   ③ 静默超时 + GPIO4=高（上拉拉高，线悬空） → 没接飞控 → 允许亮（需求 ①，独立工作）
         // 1.1.01：改成所有模式都更新（模式 0 不拿它渲染，只用来给蓝闪检测遥控开关翻转）。
         if (!s_calibrating) {
-            bool silent = (int32_t)(now - s_ledLowMs) > (int32_t)FC_LIVE_HOLD_MS;
+            // 1.3.02：判灭窗按「是否已接管」分档 —— 接管后缩短，让拨「关」和拨「开」一样快。
+            uint32_t hold = liveHoldMs();
+            bool silent = (int32_t)(now - s_ledLowMs) > (int32_t)hold;
             s_ledLow = silent && !s_lineHigh;   // ②：静默且线仍被驱低 = 真被关灯
         }
-        // 1.1.08【飞控遥控握手】拨两次 LEDLOW 开关（一个来回 = s_ledLow 翻转 2 次）
-        //   → 本次开机进入「飞控接管」状态；掉电不记忆，下次上电又回到本地独立。
-        //   开机 3s 宽限期内只跟随、不计翻转（避开上电时 s_ledLow 的自然稳定）。
-        //   两次翻转须在 10s 内完成，超时从 1 重新计。
+        // 1.1.08【飞控遥控握手】/ 1.3.01【配对式短窗，不再要求停 3 秒】
+        //   ① 认出「关」：静默 > 350ms 且 GPIO4 仍被驱低（飞控在、主动停发）；
+        //   ② 认出「恢复」：静默回落到 150ms 以下，并且**又收到 3 帧**（防丢帧误计）；
+        //   ③ 一次「关→恢复」= 一个来回；两个来回、且全程 12 秒内 → 接管。
+        //   快速拨（关 0.4s / 开 0.3s）两下即可；慢速（关 3s / 开 1s）两轮也行。
+        //   ④ 单次「关」超过 3.5 秒 = 真的在关灯（飞行中 LEDLOW 常开很久）→ 本次放弃，
+        //      收到帧之前不再计数，避免把「关灯飞一圈再开灯」误当成拨动。
         if (!s_calibrating && !s_fcHandshake) {
+            uint32_t hsSil = (uint32_t)(now - s_ledLowMs);
             if ((now - s_hsBootMs) < FC_HS_GUARD_MS) {
-                s_hsPrevLedLow = s_ledLow;          // 宽限期：只跟随
-            } else if (s_ledLow != s_hsPrevLedLow) {
-                s_hsPrevLedLow = s_ledLow;
-                if (s_hsFlipCount == 0 || (now - s_hsFirstFlipMs) > FC_HS_WIN_MS) {
-                    s_hsFlipCount = 1;             // 第一次翻转（或超时重来）
-                    s_hsFirstFlipMs = now;
-                } else if (++s_hsFlipCount >= 2) {
-                    s_fcHandshake = true;
-                    logMsg("[FC] 遥控握手成功：拨两次开关，飞控接管所有模式亮灭\n");
+                s_hsSawOff = false; s_hsRecoverN = 0;
+                s_hsPairCount = 0; s_hsFirstOffMs = 0;
+                s_hsGiveUp = false; s_hsLastFcMs = s_lastFcMs;
+            } else {
+                if (!s_hsSawOff) {
+                    if (s_hsGiveUp) {
+                        if (hsSil < FC_HS_RECOVER_MS) s_hsGiveUp = false; // 灯回来了，重新允许
+                    } else if (hsSil > FC_HS_HOLD_MS && !s_lineHigh) {
+                        s_hsSawOff = true;                 // 看到「关」，开始等恢复
+                        s_hsRecoverN = 0;
+                        s_hsLastFcMs = s_lastFcMs;
+                        if (s_hsFirstOffMs == 0) s_hsFirstOffMs = now;
+                    }
+                } else if (hsSil < FC_HS_RECOVER_MS) {
+                    if (s_lastFcMs != s_hsLastFcMs) {       // 真的又来了一帧
+                        s_hsLastFcMs = s_lastFcMs;
+                        if (++s_hsRecoverN >= FC_HS_RECOVER_N) {
+                            s_hsSawOff = false;
+                            s_hsRecoverN = 0;
+                            if (++s_hsPairCount >= FC_HS_ROUNDS) {
+                                s_fcHandshake = true;
+                                logMsg("[FC] 遥控握手成功：拨了两个来回，飞控接管所有模式亮灭\n");
+                            }
+                        }
+                    }
+                } else if (hsSil > FC_HS_OFF_MAX_MS) {
+                    s_hsSawOff    = false;                 // 停太久：这是真关灯，不是拨动
+                    s_hsRecoverN  = 0;
+                    s_hsGiveUp    = true;
+                    s_hsPairCount = 0;
+                    s_hsFirstOffMs = 0;
+                }
+                // 窗口超时：第一个「关」之后没凑够两个来回 → 从头再来
+                if (!s_fcHandshake && s_hsFirstOffMs &&
+                    (now - s_hsFirstOffMs) > FC_HS_SPAN_MS) {
+                    s_hsPairCount = 0; s_hsSawOff = false;
+                    s_hsRecoverN  = 0; s_hsFirstOffMs = 0;
                 }
             }
         }
@@ -1127,14 +1384,40 @@ extern "C" void app_main(void) {
         //    v32.35：超时后**先保持最后一帧**，别急着灭灯 —— 现场「彩虹突然卡住
         //    然后全灭」里的「全灭」就是旧代码在 1 秒时直接清屏造成的。现在
         //    1 秒只释放接管（画面冻住），2.5 秒确认真断了才灭灯。
+        //    1.3.02：若这次静默是「飞控主动 LEDLOW 关灯」（已接管 + 线仍被驱低），
+        //    就按用户档位（默认 350ms）释放与灭灯 —— 拨「关」和拨「开」要一样快。
+        uint32_t relMs   = (fcControlled() && s_ledLow) ? dimHoldMs() : (uint32_t)FC_TIMEOUT_MS;
+        uint32_t blankMs = (fcControlled() && s_ledLow) ? dimHoldMs() : (uint32_t)FC_BLANK_MS;
         if (!s_calibrating && s_fcActive &&
-            (now - s_lastFcMs) > FC_TIMEOUT_MS) {
+            (now - s_lastFcMs) > relMs) {
             s_fcActive = false;
         }
         if (!s_wifiHint && s_mode == 0 && !s_calibrating && !s_fcActive && !s_fcBlanked &&
-            (now - s_lastFcMs) > FC_BLANK_MS) {
+            (now - s_lastFcMs) > blankMs) {
             s_fcBlanked = true;        // 真断了：灭灯（只做一次，别每秒刷屏）
             for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB();
+            resetOutHistory();
+            refreshStrip();
+        }
+        // 1.3.01【模式 0 空闲心跳】灭灯后每 2 秒让最后一颗极暗蓝闪 60ms。
+        //   既满足「模式 0 没飞控数据就不亮」，又能让现场分清「在等飞控」和「板子坏了」。
+        //   与蓝闪、自检、标定互斥；心跳只改 s_strip 后直接输出，不进任何灯效路径。
+        if (s_hbOnMs) {
+            if ((now - s_hbOnMs) >= HB_ON_MS) {
+                s_hbOnMs = 0;
+                for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB();
+                resetOutHistory();     // 清参考帧，免得 gfix 把「亮一下又灭」压住
+                refreshStrip();
+            }
+        } else if (!s_wifiHint && !s_calibrating && !s_testOn && !s_rampOn &&
+                   s_mode == 0 && !s_fcActive && s_fcBlanked && s_stripLen > 0 &&
+                   !(fcControlled() && s_ledLow) &&      // 1.3.02：飞控要求关灯时不许有「心跳」
+                   (int32_t)(now - s_hbNextMs) >= 0) {
+            s_hbOnMs   = now;
+            s_hbNextMs = now + HB_PERIOD_MS;
+            if (s_hbNextMs == 0) s_hbNextMs = 1;
+            for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB();
+            s_strip[s_stripLen - 1] = RGB(0, 0, 18);   // 极暗蓝：只是「还活着」的提示
             resetOutHistory();
             refreshStrip();
         }
@@ -1176,9 +1459,19 @@ extern "C" void app_main(void) {
             s_lastFxMs = now;
             // 1.1.08：握手前飞控开关不接管 → 本地灯效照常跑；握手后才允许 LEDLOW 灭灯
             if (s_fcCtl && s_fcHandshake && s_ledLow) {
-                if (!s_fxDimmed) {          // 刚变灭：推一帧全黑就够了
+                // 1.3.02：不只靠 s_fxDimmed 这个「刚变灭」标志 —— 蓝闪/心跳/自检
+                //   在灭灯期间若动过 s_strip，标志还是 true 就会出现「该黑却卡在别的颜色」。
+                //   这里顺手看一眼实际输出：不是全黑就再推一帧，代价是每个灯效帧 42 次比较。
+                bool need = !s_fxDimmed;
+                if (!need) {
+                    for (int i = 0; i < s_stripLen; i++) {
+                        if (s_strip[i].r || s_strip[i].g || s_strip[i].b) { need = true; break; }
+                    }
+                }
+                if (need) {
                     s_fxDimmed = true;
                     for (int i = 0; i < s_stripLen; i++) s_strip[i] = RGB();
+                    resetOutHistory();      // 全黑是新画面，别让 gfix 沿用旧参考帧
                     refreshStrip();
                 }
             } else {

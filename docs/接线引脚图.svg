@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="745" viewBox="0 0 1000 745" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif">
+  <defs>
+    <marker id="arY" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#eab308"/>
+    </marker>
+    <marker id="arB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#16a34a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1000" height="745" fill="#ffffff"/>
+
+  <text x="40" y="46" font-size="25" font-weight="700" fill="#0f172a">Pavo20-LED 接线引脚图</text>
+  <text x="40" y="74" font-size="13" fill="#475569">只控灯：接 ① ② ③ ④ 就够　·　手机 / 电脑调参：再加 ⑤ ⑥ 两根串口线（TX 与 RX 必须交叉）</text>
+
+  <!-- ============ 飞控 ============ -->
+  <rect x="40" y="110" width="210" height="300" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>
+  <text x="54" y="138" font-size="14.5" font-weight="700" fill="#0f172a">飞控（Betaflight）</text>
+  <text x="54" y="160" font-size="10.5" fill="#64748b">焊盘丝印各厂不同，以板子 / dump 为准</text>
+  <line x1="54" y1="172" x2="236" y2="172" stroke="#e2e8f0" stroke-width="1"/>
+
+  <text x="238" y="204" font-size="11.5" fill="#0f172a" text-anchor="end">LED_STRIP（灯带信号）</text>
+  <text x="238" y="274" font-size="11.5" fill="#0f172a" text-anchor="end">UART1 RX　A10</text>
+  <text x="238" y="334" font-size="11.5" fill="#0f172a" text-anchor="end">UART1 TX　A09</text>
+  <circle cx="250" cy="200" r="4.5" fill="#fff" stroke="#eab308" stroke-width="2.4"/>
+  <circle cx="250" cy="270" r="4.5" fill="#fff" stroke="#16a34a" stroke-width="2.4"/>
+  <circle cx="250" cy="330" r="4.5" fill="#fff" stroke="#2563eb" stroke-width="2.4"/>
+
+  <text x="54" y="366" font-size="10.5" fill="#475569">5V / BEC 焊盘 → ① 5V 节点</text>
+  <text x="54" y="386" font-size="10.5" fill="#475569">GND 焊盘 → ② 共地母线</text>
+  <circle cx="160" cy="410" r="4.5" fill="#fff" stroke="#64748b" stroke-width="2.4"/>
+
+  <!-- ============ 控制板 ============ -->
+  <rect x="420" y="110" width="210" height="330" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="2"/>
+  <text x="434" y="138" font-size="14.5" font-weight="700" fill="#0f172a">ESP32-C3 SuperMini</text>
+  <text x="434" y="160" font-size="10.5" fill="#64748b">控灯板本体（本固件）</text>
+  <line x1="434" y1="172" x2="616" y2="172" stroke="#cbd5e1" stroke-width="1"/>
+
+  <text x="432" y="204" font-size="11.5" fill="#0f172a">GPIO4</text>
+  <text x="432" y="274" font-size="11.5" fill="#0f172a">GPIO6（TX）</text>
+  <text x="432" y="334" font-size="11.5" fill="#0f172a">GPIO7（RX）</text>
+  <text x="618" y="204" font-size="11.5" fill="#0f172a" text-anchor="end">GPIO3</text>
+  <circle cx="420" cy="200" r="4.5" fill="#fff" stroke="#eab308" stroke-width="2.4"/>
+  <circle cx="420" cy="270" r="4.5" fill="#fff" stroke="#16a34a" stroke-width="2.4"/>
+  <circle cx="420" cy="330" r="4.5" fill="#fff" stroke="#2563eb" stroke-width="2.4"/>
+  <circle cx="630" cy="200" r="4.5" fill="#fff" stroke="#eab308" stroke-width="2.4"/>
+
+  <circle cx="440" cy="440" r="4.5" fill="#fff" stroke="#dc2626" stroke-width="2.4"/>
+  <circle cx="480" cy="440" r="4.5" fill="#fff" stroke="#64748b" stroke-width="2.4"/>
+  <text x="432" y="456" font-size="9.5" fill="#334155" text-anchor="end">5V</text>
+  <text x="490" y="456" font-size="9.5" fill="#334155">GND</text>
+
+  <text x="434" y="386" font-size="9.6" fill="#b45309">GPIO20 / GPIO21 = 板载 USB</text>
+  <text x="434" y="400" font-size="9.6" fill="#b45309">串口，禁止接飞控</text>
+  <text x="434" y="414" font-size="9.6" fill="#b45309">GPIO9 = BOOT 按键</text>
+
+  <!-- ============ 灯带 ============ -->
+  <rect x="780" y="110" width="180" height="250" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>
+  <text x="794" y="138" font-size="14.5" font-weight="700" fill="#0f172a">WS2812B 灯带</text>
+  <text x="794" y="160" font-size="10.5" fill="#64748b">55 颗 · 全白约 3.3A</text>
+  <line x1="794" y1="172" x2="946" y2="172" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="794" y="204" font-size="11.5" fill="#0f172a">DIN</text>
+  <circle cx="780" cy="200" r="4.5" fill="#fff" stroke="#eab308" stroke-width="2.4"/>
+  <circle cx="800" cy="360" r="4.5" fill="#fff" stroke="#dc2626" stroke-width="2.4"/>
+  <circle cx="840" cy="360" r="4.5" fill="#fff" stroke="#64748b" stroke-width="2.4"/>
+  <text x="808" y="382" font-size="9.5" fill="#334155">5V</text>
+  <text x="848" y="382" font-size="9.5" fill="#334155">GND</text>
+  <text x="794" y="318" font-size="9.6" fill="#b45309">箭头 = 数据方向，别接反</text>
+
+  <!-- ============ 电源 ============ -->
+  <rect x="330" y="505" width="270" height="85" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+  <text x="344" y="531" font-size="13" font-weight="700" fill="#7f1d1d">5V 电源　3A 起（建议 5A）</text>
+  <text x="344" y="553" font-size="10.5" fill="#7f1d1d">取飞控 BEC 5V，或独立 DC-DC</text>
+  <text x="344" y="574" font-size="10.5" fill="#b91c1c">USB 口带不动 55 颗全白</text>
+  <circle cx="440" cy="505" r="4.5" fill="#fff" stroke="#dc2626" stroke-width="2.4"/>
+  <circle cx="580" cy="505" r="4.5" fill="#fff" stroke="#dc2626" stroke-width="2.4"/>
+  <circle cx="380" cy="590" r="4.5" fill="#fff" stroke="#64748b" stroke-width="2.4"/>
+
+  <!-- ============ 连线：5V ============ -->
+  <line x1="440" y1="505" x2="440" y2="444" stroke="#dc2626" stroke-width="2.6"/>
+  <polyline points="580,505 580,470 800,470 800,364" fill="none" stroke="#dc2626" stroke-width="2.6"/>
+  <text x="432" y="492" font-size="10" fill="#b91c1c" text-anchor="end">① 5V</text>
+  <text x="690" y="462" font-size="10" fill="#b91c1c" text-anchor="middle">① 5V</text>
+
+  <!-- ============ 连线：GND 共地母线 ============ -->
+  <line x1="160" y1="410" x2="160" y2="630" stroke="#64748b" stroke-width="2.4"/>
+  <line x1="380" y1="590" x2="380" y2="630" stroke="#64748b" stroke-width="2.4"/>
+  <line x1="480" y1="440" x2="480" y2="630" stroke="#64748b" stroke-width="2.4"/>
+  <line x1="840" y1="360" x2="840" y2="630" stroke="#64748b" stroke-width="2.4"/>
+  <line x1="155" y1="630" x2="845" y2="630" stroke="#64748b" stroke-width="4"/>
+  <circle cx="160" cy="630" r="4" fill="#64748b"/>
+  <circle cx="380" cy="630" r="4" fill="#64748b"/>
+  <circle cx="480" cy="630" r="4" fill="#64748b"/>
+  <circle cx="840" cy="630" r="4" fill="#64748b"/>
+  <text x="500" y="655" font-size="11.5" font-weight="700" fill="#334155" text-anchor="middle">② GND 共地母线：飞控 / 板子 / 灯带 / 电源 四处必须连在一起</text>
+
+  <!-- ============ 连线：LED 数据（黄） ============ -->
+  <line x1="252" y1="200" x2="414" y2="200" stroke="#eab308" stroke-width="3" marker-end="url(#arY)"/>
+  <text x="333" y="190" font-size="10" fill="#a16207" text-anchor="middle">③ LED_STRIP → GPIO4</text>
+  <line x1="628" y1="200" x2="776" y2="200" stroke="#eab308" stroke-width="3" marker-end="url(#arY)"/>
+  <text x="702" y="190" font-size="10" fill="#a16207" text-anchor="middle">④ GPIO3 → DIN</text>
+
+  <!-- ============ 连线：调参串口（GPIO6 绿 / GPIO7 蓝） ============ -->
+  <line x1="414" y1="270" x2="256" y2="270" stroke="#16a34a" stroke-width="3" marker-end="url(#arG)"/>
+  <text x="333" y="260" font-size="10" fill="#15803d" text-anchor="middle">⑤ GPIO6(TX) → RX</text>
+  <line x1="256" y1="330" x2="414" y2="330" stroke="#2563eb" stroke-width="3" marker-end="url(#arB)"/>
+  <text x="333" y="320" font-size="10" fill="#1d4ed8" text-anchor="middle">⑥ TX → GPIO7(RX)</text>
+
+  <!-- ============ 图例 ============ -->
+  <line x1="40" y1="682" x2="70" y2="682" stroke="#eab308" stroke-width="3"/>
+  <text x="78" y="686" font-size="11" fill="#334155">黄线 = 单色数据线（③④）</text>
+  <line x1="350" y1="682" x2="380" y2="682" stroke="#16a34a" stroke-width="3"/>
+  <text x="388" y="686" font-size="11" fill="#334155">绿线 = GPIO6(TX) → 飞控 RX</text>
+  <line x1="640" y1="682" x2="670" y2="682" stroke="#2563eb" stroke-width="3"/>
+  <text x="678" y="686" font-size="11" fill="#334155">蓝线 = 飞控 TX → GPIO7(RX)</text>
+
+  <line x1="40" y1="706" x2="70" y2="706" stroke="#dc2626" stroke-width="2.6"/>
+  <text x="78" y="710" font-size="11" fill="#334155">红线 = 5V 供电（正负别接反）</text>
+  <line x1="350" y1="706" x2="380" y2="706" stroke="#64748b" stroke-width="4"/>
+  <text x="388" y="710" font-size="11" fill="#334155">灰线 = GND 共地（四处必连）</text>
+  <text x="640" y="710" font-size="11" fill="#64748b">绿、蓝两条只在调参时要，只控灯可不接</text>
+
+  <text x="40" y="732" font-size="10.5" fill="#b91c1c">注意：信号线与电机线分开走、尽量短（&lt;10cm）；飞控若输出 5V 电平的信号，要先分压再进 GPIO4。</text>
+</svg>

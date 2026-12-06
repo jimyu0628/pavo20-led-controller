@@ -92,6 +92,8 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
   .pvi .pd b{color:#c08a3e;font-weight:600}
 
   /* ================= 二级：灯光页内的五格参数标签 ================= */
+  /* 1.2.03：格宽恒定 5 等分 —— 模式 0 收起三格后不再把剩下的两格拉宽，
+     保证「当前模式」按钮和其它模式下的尺寸一样。 */
   .tabbar{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:10px}
   .tab{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;
        gap:3px;min-height:54px;padding:7px 3px 8px;border-radius:11px;
@@ -111,6 +113,9 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
   .tab .d2{position:absolute;top:5px;right:6px;width:5px;height:5px;border-radius:50%;
            background:var(--amber);box-shadow:0 0 7px rgba(255,180,84,.9);display:none}
   .tab.dirty .d2{display:block}
+  /* 1.2.02：模式 0（Betaflight）下「亮度/速度/颜色」三项不参与输出 —— 标签与面板一起隐藏，
+     不给用户「调了没反应」的错觉；灯带长度仍保留（模式 0 的映射颗数要用它）。 */
+  .tab.off{display:none}
 
   /* 五个调整页叠在同一格里，取最高页高度，切换不跳动 */
   .panelbox{background:var(--card);border:1px solid var(--line);border-radius:14px;
@@ -119,6 +124,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
   .panel{grid-area:1/1;display:flex;flex-direction:column;justify-content:center;
          visibility:hidden;opacity:0;pointer-events:none;transition:opacity .16s}
   .panel.show{visibility:visible;opacity:1;pointer-events:auto}
+  .panel.off{display:none}
   .phead{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:2px 0 4px}
   .phead .pt{font-size:12.5px;color:var(--dim);font-weight:600;letter-spacing:.6px}
   .phead .pv{font-size:13.5px;color:var(--amber);font-weight:700;letter-spacing:0;
@@ -523,6 +529,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
     <div class="kv"><span class="k">透传通道</span><span class="v" id="bDiag">—</span></div>
     <div class="note" id="bNote">广播已关（默认）：手机搜不到本机，WiFi / USB 调参照常。</div>
     <div class="note">手机系统蓝牙里连这台设备，再在 Betaflight App 的端口列表里选它即可，不需要配对码。</div>
+    <div class="note">蓝牙是<b>透传</b>给飞控的：需要把 <b>GPIO6 / GPIO7</b> 接到飞控一个空闲 UART（TX / RX 交叉），并在 BF 的 <b>Ports</b> 里打开那一路的 <b>MSP</b>（115200）。只接 LED 线时能连上但读不到参数。</div>
   </div>
 
   <div class="card">
@@ -530,6 +537,8 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
     <div class="kv"><span class="k">波特率</span><span class="v">115200</span></div>
     <div class="kv"><span class="k">LED 数据帧</span><span class="v" id="fcFrames">—</span></div>
     <div class="kv"><span class="k">灯色字节顺序</span><span class="v"><button class="ordbtn" id="fcOrder" type="button">—</button></span></div>
+    <div class="kv"><span class="k">WiFi 发射功率</span><span class="v"><button class="ordbtn" id="txpBtn" type="button">—</button></span></div>
+    <div class="kv"><span class="k">关灯响应</span><span class="v"><button class="ordbtn" id="dimBtn" type="button">—</button></span></div>
     <div class="kv" id="fcCtlRow" style="cursor:pointer">
       <span class="k">飞控 LEDLOW 总开关（所有模式）</span>
       <span class="v"><span class="switch ios" id="fcCtlSw" role="switch" aria-checked="true"></span></span>
@@ -682,7 +691,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
         <ol>
           <li>断开飞控电池，等灯灭。</li>
           <li>接上电池上电，在 <b>5 秒内</b>再断开。</li>
-          <li>再次接上电池上电 —— 这次无线就打开了。</li>
+          <li>再次接上电池上电 —— 这次<b>WiFi 热点和蓝牙广播一起打开</b>。</li>
           <li>灯带变成<b>蓝色慢闪</b>（30% 亮度，亮/灭各 0.8 秒），就是「无线已开、等你操作」。</li>
         </ol>
         <p>做任意操作后蓝闪停止、恢复平时灯效：按板载按键、在网页点<b>「应用」</b>、上传固件、手机连上蓝牙，或拨动遥控的 LED 开关。5 秒窗口从<b>第一次上电那一刻</b>算起，超了就重做一遍。网页软重启、OTA 后的自动重启<b>不算</b>双击。</p>
@@ -695,7 +704,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
     <details class="sec">
       <summary><span class="sn">2</span>调灯光</summary>
       <div class="sc">
-        <p>最上面三格是功能区：<b>灯光 / 连接 / 设备</b>。灯光页里再分五格参数：</p>
+        <p>最上面三格是功能区：<b>灯光 / 连接 / 设备</b>。灯光页里再分五格参数（<b>模式 0 只剩「当前模式 + 灯带长度」两格</b>）：</p>
         <ul>
           <li><b>当前模式</b> —— 10 种，点一下就选中（还没写进灯带）。</li>
           <li><b>亮度 / 速度</b> —— 点方块直选档位，按住轨道左右拖是无级微调。亮度 0 等于关灯。</li>
@@ -704,11 +713,35 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
         </ul>
         <p>改完点底部<b>「应用」</b>才真正写进灯带。改过没应用的格子右上角有<em>小圆点</em>，顶上「灯光」标签也会亮一个，切到别的页也看得见。此时预览条上写着「预演中」——灯带还是旧的。</p>
         <p>几种不能调的：常亮模式不用速度；彩虹类（07~09）自己循环变色，颜色设置对它们无效。</p>
+        <p><b>模式 0（Betaflight）下，亮度 / 速度 / 颜色三格会自动收起来</b>：这三项固件在模式 0 里完全不读，颜色和动画都由飞控的 LED 设置决定，滑了也不会变。要用本地灯效才把它们放出来（切回模式 1~9 即恢复）。「灯带长度」仍然有效——它决定飞控多少颗映射到本板多少颗（1:1 / 1:2 / 1:4）。</p>
         <p>末尾有几颗不亮不是坏了：灯带实际颗数比设置的多，多出来的不点亮而已，把「灯带长度」调大即可。</p>
-        <div class="note"><b>模式 0 与飞控遥控（1.1.08 起）</b>：开机默认在模式 1~9，灯效本地独立跑，飞控开关<b>暂时不管灯</b>。
-        想让飞控遥控接管时，把遥控上控制 LED 的开关<b>拨一个来回（关→开，或开→关→开，10 秒内两次）</b>——
-        「连接」页显示「已接管」即成功。此后所有模式的亮灭都跟飞控 LED 开关走；模式 0 还会显示飞控发来的颜色。
-        <b>每次上电都要重新拨一次</b>（掉电不记忆，避免误接管）。</div>
+        <div class="note"><b>模式 0 与飞控遥控（1.1.08 起；1.3.01 起可快拨）</b>：开机默认在模式 1~9，灯效本地独立跑，飞控开关<b>暂时不管灯</b>。
+        要让飞控遥控接管，把遥控上控制 LED 的开关<b>连拨两个来回</b>就行（1.3.01 把握手判据独立成 350ms，不必再停 3 秒）：
+        <ol>
+          <li><b>关 0.4 秒 → 开 0.3 秒</b>：飞控停发期间本板静默超过 350ms 即算一次「关」，恢复收到 3 帧即算「回到开」——这是一个来回；</li>
+          <li><b>再来一遍</b>（关 0.4 → 开 0.3）——两个来回、全程 6 秒内完成，接管成立；</li>
+          <li>之后<b>再拨到「关」</b>，灯带才真正灭，此后所有模式都跟飞控走。</li>
+        </ol>
+        慢一点也行（关停 1~3 秒再开），但<b>不要再点一下就回</b>：静默不足 350ms 分不清「停发」和「丢帧」，一律不算。
+        「连接」页的「飞控 LED 状态」会实时显示进度：<code>未握手 0/2 来回 · 飞控在发数据</code> → <code>未握手 1/2 来回 · 静默 0.9s</code> → <code>已接管</code>。
+        <b>计数能往上涨就说明飞控的 LEDLOW 信号是好的</b>。<b>每次上电都要重新拨</b>（掉电不记忆，避免误接管）。</div>
+        <div class="note"><b>确认飞控 LEDLOW 是否正常，由易到难三招</b>：<br>
+        ① <b>看「飞控 LED 状态」那行</b>——拨「关」时静默能涨过 350ms、来回数从 0/2 变 1/2，信号就是通的（不用电脑、不用看日志）；<br>
+        ② <b>看灯带</b>——接管后拨「关」，灯带应立刻全黑；拨「开」立刻恢复；<br>
+        ③ <b>看 BF 配置器</b>——电脑打开 Betaflight 的 LED 页，拨开关看右侧预览是否停止刷新，这是最直接的信号证据。<br>
+        另外：模式 0 空闲（没飞控数据）时整条全黑，但<b>最后一颗每 2 秒极暗地蓝闪一下</b>，表示板子还活着、在等飞控——黑着并不是坏了。</div>
+        <div class="note"><b>拨「关」多久才黑（1.3.02）</b>：默认约 <b>0.35 秒</b>，和拨「开」几乎一样快。
+        嫌慢就到「连接」页点「<b>关灯响应</b>」切到 <b>快 0.25s</b>；如果切快之后飞行中灯带偶发闪黑（说明丢帧多），切回 <b>标准</b> 或 <b>保守 1.2s</b>。
+        这一档只改「确认飞控停发要等多久」，不影响解码与灯效内容。</div>
+        <div class="note"><b>1.2.00 正式版 · 模式 0 = 飞控灯效上屏</b>：飞控发来的 WS2812 数据经 <b>色序映射 → 1:1/1:2/1:4 比例 → 暗切/孤立抑制</b> 后驱动灯带，颜色与 BF 里的预览一致；<b>本板的亮度/速度/颜色三格在模式 0 下一律不参与</b>（1.2.02 起界面直接收起，免得以为调了有用）。1.1.09~1.1.15 那几版为了排查接收链路，曾临时改成「原码直出」（跳过以上全部加工），现验证通过、已恢复正式路径。<br><b>接收内核：RMT 硬件边沿捕获</b>——由 RMT 外设用 20MHz 硬件时钟锁存每个边沿，CPU 晚到不影响数值（旧版用 CPU 忙等测宽，会在中断延迟下整段漏掉低电平，表现为 L=0、位数凭空多一半）。帧头天然对齐：硬件从第一个上升沿开始记，第 0 颗就是飞控的第 0 颗，所以<b>不再做残位补偿、也不再按「差几颗」右移</b>（那两套补偿在硬件接收下会把整帧旋转/平移，正是旧版「BF 2 颗红 → 1 红 1 青 1 绿」的成因）。</div>
+        <div class="note"><b>还留着诊断行（「设备」页运行日志）</b>：<code>LED 帧 · 解出 N 颗 · 本帧 1 码 · 帧内位差 · 采集链</code>。<b>采集链</b> 末尾的 <b>RMT错误</b> 必须为 0——非 0 表示接收根本没武装成功，与接线无关；<b>帧内位差</b> 恒为 0 说明没有判反的位；<b>中断进入</b> 长期为 0 而采集窗是「开」，才需要查 GPIO4 接线或飞控是否在发数据。色序默认 <b>GRB</b>（WS2812 线上本来就是 GRB）。</div>
+        <div class="note"><b>1.2.01 诊断加固（功能与 1.2.00 相同）· 专治「手机连上热点就掉线、热点从此消失」</b><br>
+        这个现象只有一个解释：<b>芯片复位了</b>。软件关热点是有序关闭、热点还能再开；而复位后「双击」标志已被清掉，<b>热点不会自己回来，必须重新双击上电</b>——与现场完全一致。1.2.01 加了四件取证工具：<br>
+        ① <b>复位原因中文化</b>：<code>[BOOT]</code> 行直接写「复位原因 9(掉压)」，不再只给数字。9=供电跌压，6=任务看门狗，4=异常崩溃。<br>
+        ② <b>红灯闪码</b>：崩完复位后热点不会回来、手机也连不上，但灯带一定在。开机绿灯自检后会补一段<b>红闪</b>，数闪几下就知道上次怎么死的：<b>1=掉压 · 2=看门狗 · 3=崩溃 · 4=其它</b>（各闪两轮）。正常上电不闪。<br>
+        ③ <b>无线落点</b>：<code>[BOOT] 上次无线落点 手机已连接@37s</code>。主循环每帧都在改「阶段落点」，崩在无线里根本看不出来，所以单独存一份 RTC 快照，精确到「AP已启动 / 手机已连接 / 手机断开 / 打开页面 / 页面轮询 / 联网探测 / 关闭无线」。<br>
+        ④ <b>内存水位</b>：<code>[MEM] 堆 空闲 N KB · 最低 N KB · 手机连上时 N KB</code>。<b>最低值很低（&lt;20KB）</b>偏内存耗尽；<b>手机连上时还充裕却仍复位</b>偏供电。<br>
+        另外把 <b>WiFi 发射功率做成可调（5~20dBm，默认降到 5dBm）</b>：手机连上的瞬间是整机电流跃升点，功率越低峰值电流越小。若降到 5dBm 后掉线消失，基本可确认是供电余量不足；若 5dBm 手机连不上，往上加一档即可（断电记忆）。httpd 并发连接也从 7 条收到 4 条，减少连上瞬间的内存与 socket 压力。</div>
       </div>
     </details>
 
@@ -716,12 +749,15 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
       <summary><span class="sn">3</span>用手机调 Betaflight（蓝牙）</summary>
       <div class="sc">
         <p>蓝牙广播名和热点同名（<code>PavoLED-XX</code>），不需要配对码。</p>
+        <div class="note"><b>先看接线</b>：蓝牙调参是把本板当飞控的<b>串口通道</b>用——板子的 <b>GPIO6（TX）</b> 接飞控某个空闲 UART 的 <b>RX</b>、<b>GPIO7（RX）</b> 接同一个 UART 的 <b>TX</b>（两根必须<b>交叉</b>）。只接了 LED 线时，蓝牙能连上、但一读参数就报错，那不是板子坏了。飞控那边还要在 <b>Ports</b> 里把那一路 UART 的 <b>MSP</b> 打开、波特率 <b>115200</b>。</div>
         <ol>
-          <li>先双击上电打开无线。默认<b>只开 WiFi、不广播蓝牙</b>（C3 单射频，边广播边发灯带数据会频闪）。</li>
-          <li>到「连接」页把<b>蓝牙广播</b>开关打开，手机系统蓝牙里就能搜到它。</li>
+          <li>双击上电打开无线：<b>WiFi 热点和蓝牙广播会同时开</b>，不用再单独开蓝牙。</li>
+          <li>手机系统蓝牙里直接搜 <code>PavoLED-XX</code>（「连接」页「蓝牙调参」那张卡的状态应显示<b>广播中</b>）。</li>
           <li>连上后打开 Betaflight App，端口列表里选这台设备，正常调参。</li>
         </ol>
-        <p>连上蓝牙的那一刻蓝闪就会停止、恢复平时灯效；蓝牙是这台板子<em>透传</em>给飞控的，App 里看到的参数就是飞控真实的参数。「连接」页能看到当前是广播中还是已连接。</p>
+        <p>连上蓝牙的那一刻蓝闪就会停止、恢复平时灯效；蓝牙是这台板子<em>透传</em>给飞控的，App 里看到的参数就是飞控真实的参数。</p>
+        <p>「连接」页的状态分三种：<b>广播中</b>（等人连）→ <b>已连接（未订阅）</b>（蓝牙连上了，App 还没开数据通道）→ <b>已连接</b>（通道通了，可以调参）。</p>
+        <p>不想边飞边广播：到「连接」页把<b>蓝牙广播</b>开关关掉即可（只停广播包，WiFi 调参与 USB 透传不受影响，随时能再开）。下次双击上电会重新自动打开。</p>
       </div>
     </details>
 
@@ -748,7 +784,8 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
     <details class="sec">
       <summary><span class="sn">6</span>热点为什么会自动关闭</summary>
       <div class="sc">
-        <p>临时会话从<em>最后一次操作</em>算起，<b>2 分钟</b>没有新操作，WiFi 和蓝牙就一起关掉，灯带恢复平时灯效继续工作。点「应用」、上传固件、按键、连蓝牙、拨遥控 LED 开关都会重新计时；只是开着网页不点「应用」不算操作。</p>
+        <p>临时会话从<em>最后一次操作</em>算起，<b>15 分钟</b>没人在用，WiFi 和蓝牙就一起关掉，灯带恢复平时灯效继续工作。点「应用」、上传固件、按键、连蓝牙、拨遥控 LED 开关都会重新计时；只是开着网页不点「应用」不算操作。</p>
+        <p><b>手机只要还连着这个热点就一直算在用，永远不会自动关</b>；把手机 WiFi 断开、又不点页面，倒计时才开始走。「连接」页有剩余秒数，能看着它归零。</p>
         <p>关掉后不能再从网页打开。要再用无线，重做「5 秒内断电再上电两次」的双击动作即可。这也是为什么无线默认关着——飞行时它根本不会启动。</p>
       </div>
     </details>
@@ -758,7 +795,8 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
       <div class="sc">
         <p><b>找不到热点 / 连不上蓝牙</b> —— 无线默认关着，先做「5 秒内断电再上电两次」，成功时灯带蓝色慢闪。</p>
         <p><b>灯带在蓝色慢闪</b> —— 无线已开、还没检测到任何操作。按一下按键或在网页点「应用」就恢复正常灯效。</p>
-        <p><b>网页打不开</b> —— 先确认手机还连着这个热点；再确认没超过 2 分钟无操作被自动关闭；必要时重做双击上电。</p>
+        <p><b>网页打不开</b> —— 先确认手机还连着这个热点；再确认没有 15 分钟没人在用被自动关掉；必要时重做双击上电。</p>
+        <p><b>蓝牙连上了、App 读不到参数</b> —— 按顺序查：① <b>GPIO6/GPIO7 两根串口线接了没、是不是接反</b>（板子 TX 要接飞控 RX）；② 飞控 <b>Ports</b> 里那一路 UART 的 <b>MSP</b> 有没有开、波特率是不是 <b>115200</b>；③ 这个 UART 别被接收机占着。只接了 LED 线时能连上但读不到参数，属正常。</p>
         <p><b>灯带完全不亮</b> —— 亮度是不是拖到 0 了、颜色是不是选了「关」；再看飞控里有没有打开 <code>LED_STRIP</code> 功能。</p>
         <p><b>只有前几颗亮</b> —— 「灯带长度」设小了，调大。</p>
         <p><b>飞行器不动但灯带在跑</b> —— 正常，灯带逻辑独立于飞控状态。</p>
@@ -795,9 +833,11 @@ var COUNT_MAX = 128;
 
 /* base = 灯带上正在跑的那套；st = 界面里正在改的那套 */
 var base = {mode:1, color:0, spd:55, bright:50, count:55};
-var st   = {mode:1, color:0, spd:55, bright:50, count:55, ford:3, fordn:"RBG"};
+var st   = {mode:1, color:0, spd:55, bright:50, count:55, ford:3, fordn:"RBG", txp:5, dimw:1};
 var dev  = null;      // 最近一次 /api/state 的原始 JSON
 var MAXC = COUNT_MAX;
+/* 1.1.09：模式 0 帧快照（frgb = 已映射的 RGB，用于预览条） */
+var fcRgb = [];       // [[r,g,b], …] 每颗 0~255
 
 var TABS = [
   {k:"mode",   n:"当前模式"},
@@ -832,9 +872,16 @@ function tabVal(k){
 function isDirty(k){
   return st[k] !== base[k];
 }
+/* 1.2.02：模式 0（Betaflight）= 飞控灯效上屏，亮度/速度/颜色这三项固件根本不读，
+   调了也不会变 —— 直接把标签和面板藏起来。灯带长度要留（决定映射多少颗）。 */
+var MODE0_HIDE = {bright:1, spd:1, color:1};
+function tabHidden(k){ return st.mode === 0 && MODE0_HIDE[k] === 1; }
 function dirtyList(){
   var out = [];
-  for(var i=0;i<TABS.length;i++) if(isDirty(TABS[i].k)) out.push(TABS[i]);
+  for(var i=0;i<TABS.length;i++){
+    if(tabHidden(TABS[i].k)) continue;     // 藏起来的格子不参与「有改动」提示
+    if(isDirty(TABS[i].k)) out.push(TABS[i]);
+  }
   return out;
 }
 function shake(ms){ if(navigator.vibrate){ try{ navigator.vibrate(ms); }catch(e){} } }
@@ -881,6 +928,23 @@ function selectTab(k){
   }
   for(var key in tabEls) tabEls[key].classList.toggle("on", key === k);
   for(var r in rails){ if(rails[r] && rails[r]._render) rails[r]._render(); }
+}
+
+/* 1.2.02：按当前模式决定「哪些参数格子存在」。
+   模式 0 只留「当前模式 + 灯带长度」，其余三项连带标签一起收掉。
+   1.2.03：**格宽不动** —— 固定 5 等分，收起的三格只留空位，这样剩下的
+   「当前模式」按钮宽度和其它模式下完全一致（之前按可见数均分会把它拉成半屏宽）。 */
+function applyModePanels(){
+  var i, k;
+  for(i=0;i<TABS.length;i++){
+    k = TABS[i].k;
+    if(tabEls[k]) tabEls[k].classList.toggle("off", tabHidden(k));
+  }
+  var panels = document.querySelectorAll(".panel");
+  for(i=0;i<panels.length;i++){
+    panels[i].classList.toggle("off", tabHidden(panels[i].getAttribute("data-k")));
+  }
+  if(tabHidden(curTab)) selectTab("mode");   // 正在看的那页被收掉了 → 退回「当前模式」
 }
 
 /* ================= 通用轨道 ================= */
@@ -1089,6 +1153,7 @@ var dirtyCache = [];
 function syncAll(){
   var i, t;
 
+  applyModePanels();          // 1.2.02：先按模式收起/放出参数格，再算改动与刷新
   dirtyCache = dirtyList();
   for(i=0;i<TABS.length;i++){
     t = TABS[i];
@@ -1104,9 +1169,12 @@ function syncAll(){
   featureBtns[0].classList.toggle("dirty", dirtyCache.length > 0);
 
   $("pvMode").textContent = MODES[st.mode] || "—";
-  $("pvDesc").innerHTML = (dirtyCache.length ? "<b>预演中</b> · " : "") +
-      "亮度 " + st.bright + "% · " + (isFlash() ? "间隔 " + gapMs(st.spd) + "ms" : "速度 " + st.spd) +
-      " · " + st.count + " 颗 · " + (COLORS[st.color] ? COLORS[st.color].n : "—");
+  // 1.2.02：模式 0 的亮度/速度/颜色三项已从界面收起（固件不读），描述里只留颗数
+  $("pvDesc").innerHTML = st.mode === 0
+      ? "<b>飞控灯效上屏</b> · 亮度/速度/颜色由 BF 决定 · " + (fcRgb.length ? fcRgb.length + " 颗" : "等待飞控帧")
+      : (dirtyCache.length ? "<b>预演中</b> · " : "") +
+        "亮度 " + st.bright + "% · " + (isFlash() ? "间隔 " + gapMs(st.spd) + "ms" : "速度 " + st.spd) +
+        " · " + st.count + " 颗 · " + (COLORS[st.color] ? COLORS[st.color].n : "—");
 
   $("vMode").textContent   = MODES[st.mode] || "—";
   $("vBright").textContent = st.bright + "%";
@@ -1243,17 +1311,107 @@ function renderFcOrder(){
   b.textContent = (st.fordn || ORDER_NAMES[st.ford|0] || "—") + " ⇄";
 }
 
-/* ================= BLE 广播开关（v32.32） ================= */
-/* 默认关。C3 是单射频，BLE 广播和 WiFi 分时抢同一个射频，广播事件会打断灯带
-   数据流（灯带偶发频闪）。只有要用手机 App 蓝牙调参时才打开，调完关掉。
-   开关即时生效、断电记忆，不需要重启（协议栈一直在，只是不发广播包）。 */
+/* ================= 1.2.01 WiFi 发射功率 ================= */
+/* 现场「手机连上热点就掉线、热点消失、重新搜不到」= 整机复位（不是软件关热点）。
+   手机连上的瞬间 AP 从只发 beacon 变成握手+DHCP+逐包 ACK，是峰值电流的跃升点；
+   供电（BEC 5V）余量不足时会跌到掉压阈值以下 → 直接复位。
+   功率越低峰值电流越小，所以默认给到最低的 5dBm，先用「能不能稳住」验证供电假设。
+   反过来若 5dBm 手机连不上，往上加一档即可（断电记忆，不必重刷固件）。 */
+var TXP_STEPS = [5, 7, 10, 13, 17, 20];
+function cycleTxPwr(){
+  var btn = $("txpBtn");
+  if(!btn || btn.disabled) return;
+  var cur = st.txp|0;
+  var idx = TXP_STEPS.indexOf(cur);
+  var next = TXP_STEPS[(idx < 0 ? 0 : idx + 1) % TXP_STEPS.length];
+  btn.disabled = true;
+  btn.textContent = "…";
+  var req = new XMLHttpRequest();
+  req.open("POST", "/api/set", true);
+  req.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+  req.timeout = 6000;
+  req.onload = function(){
+    btn.disabled = false;
+    var j = null;
+    try{ j = JSON.parse(req.responseText); }catch(e){}
+    if(j && typeof j.txp === "number"){
+      st.txp = j.txp;
+      renderTxPwr();
+      toast("发射功率 " + st.txp + " dBm" + (st.txp <= 7 ? "（省电优先，连接距离变短）" : ""));
+    }else{
+      renderTxPwr();
+      toast("设备没回话，稍后再试");
+    }
+  };
+  req.onerror = req.ontimeout = function(){
+    btn.disabled = false;
+    renderTxPwr();
+    toast("上传失败：确认手机还连着本热点");
+  };
+  req.send("txp=" + next);
+}
+function renderTxPwr(){
+  var b = $("txpBtn");
+  if(!b) return;
+  b.textContent = (st.txp|0) + " dBm ⇄";
+}
+
+/* ================= 1.3.02 关灯响应（判灭窗档位） ================= */
+/* 现象：握手成功后拨 LEDLOW「关」，灯带要等一会儿才黑；拨「开」却几乎立刻亮。
+   原因不是输出慢，是「关」必须等「飞控停发」被确认：判灭窗原先固定 1200ms，
+   而模式 1~9 平时每 400ms 才嗅探一帧，静默天然抖 0~400ms，只能留大余量。
+   1.3.02 起接管后改为常开采集（每帧约 70ms 刷新一次），判灭窗就能缩到 350ms。
+   三档只改这一个窗口，不动解码/渲染/握手：档位越小关得越快，抗丢帧余量越小。 */
+var DIM_STEPS = [250, 350, 1200];
+var DIM_NAMES = ["快 0.25s", "标准 0.35s", "保守 1.2s"];
+function cycleDim(){
+  var btn = $("dimBtn");
+  if(!btn || btn.disabled) return;
+  var next = ((st.dimw|0) + 1) % DIM_STEPS.length;
+  btn.disabled = true;
+  btn.textContent = "…";
+  var req = new XMLHttpRequest();
+  req.open("POST", "/api/set", true);
+  req.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+  req.timeout = 6000;
+  req.onload = function(){
+    btn.disabled = false;
+    var j = null;
+    try{ j = JSON.parse(req.responseText); }catch(e){}
+    if(j && typeof j.dimw === "number"){
+      st.dimw = j.dimw;
+      renderDim();
+      toast("关灯响应 " + DIM_NAMES[st.dimw|0] +
+            ((st.dimw|0) === 2 ? "（飞行中若偶发闪黑可切这里）" : ""));
+    }else{
+      renderDim();
+      toast("设备没回话，稍后再试");
+    }
+  };
+  req.onerror = req.ontimeout = function(){
+    btn.disabled = false;
+    renderDim();
+    toast("上传失败：确认手机还连着本热点");
+  };
+  req.send("dimw=" + next);
+}
+function renderDim(){
+  var b = $("dimBtn");
+  if(!b) return;
+  b.textContent = (DIM_NAMES[st.dimw|0] || "—") + " ⇄";
+}
+
+/* ================= BLE 广播开关（v32.32；1.3.03 起随无线会话自动开） ================= */
+/* 双击上电开无线时，蓝牙广播会跟 WiFi 一起开，所以进页面看到的状态就是「广播中」。
+   想省电/减干扰可以在这里关掉：只停广播，协议栈与 UART 透传不动，随时可以再开。
+   开关即时生效、断电记忆；但下次双击上电又会自动打开（与 WiFi 同时）。 */
 function renderBleSw(){
   var sw = $("bleSw");
   if(sw) sw.classList.toggle("on", (st.bleen|0) === 1);
   var n = $("bNote");
   if(n) n.textContent = (st.bleen|0) === 1
-    ? "广播中：手机蓝牙里能搜到本机。调完参数建议关掉，飞行时能少一层干扰。"
-    : "广播已关（默认）：手机搜不到本机，WiFi 调参（tcp://192.168.4.1:5761）与 USB 调参照常。";
+    ? "广播中：手机蓝牙里能搜到本机（随无线会话自动开启）。调完参数可以关掉，飞行时少一层干扰。"
+    : "广播已关：手机搜不到本机，WiFi 调参（tcp://192.168.4.1:5761）与 USB 调参照常。下次双击上电会再自动打开。";
 }
 function toggleBle(){
   var on = ((st.bleen|0) === 1) ? 0 : 1;
@@ -1287,7 +1445,10 @@ function toggleBle(){
    静默 + 线低      → 飞控在、只是停发 = LEDLOW 生效 → 一律全黑；
    静默 + 线高      → 线悬空（输入上拉拉高）= 没接飞控 → 允许亮，本地灯效独立跑。
    fcctl=总使能，fchs=遥控是否已拨两次握手(1=接管中)，fcled=允许亮(1)/一律灭(0)，
-   fclive=最近有没有帧，lnhi=空闲电平。1.1.08：握手前本地独立，握手后才受飞控开关控制。 */
+   fclive=最近有没有帧，lnhi=空闲电平。1.1.08：握手前本地独立，握手后才受飞控开关控制。
+   1.3.00：hsf/hsms 让握手进度可见；1.3.01 起 hsf = 已完成的「关→开」来回数(0/1/2)，
+   握手判据独立成 FC_HS_HOLD_MS=350ms（静默超过它才算一次「关」），
+   所以 0.4 秒的快速拨动也能计数；点一下（<350ms）仍不算，因为分不清停发与丢帧。 */
 function renderFcCtl(){
   var sw = $("fcCtlSw");
   if(sw) sw.classList.toggle("on", (st.fcctl|0) === 1);
@@ -1296,7 +1457,13 @@ function renderFcCtl(){
   if((st.fcctl|0) !== 1){
     n.textContent = "总开关已关 · 不看飞控";
   }else if((st.fchs|0) !== 1){
-    n.textContent = "未握手 · 本地灯效独立（拨两次遥控开关接管）";
+    /* 1.3.00：未握手时显示「已完成几个来回 + 当前静默」——现场不用看日志就知道拨动有没有被认出来。
+       1.3.01：握手的判灭窗独立成 350ms，所以这里也按 350ms 分界（不再是 1200ms）。 */
+    var cnt = st.hsf|0, sm = st.hsms|0, tail;
+    if(sm <= 350)             tail = "飞控在发数据";
+    else if((st.lnhi|0) === 1) tail = "线悬空 · 没接到飞控";
+    else                      tail = "静默 " + (sm/1000).toFixed(1) + "s";
+    n.textContent = "未握手 " + cnt + "/2 来回 · " + tail;
   }else if((st.fclive|0) === 1){
     n.textContent = "已接管 · 飞控在发数据 · 允许亮";
   }else if((st.lnhi|0) === 1){
@@ -1452,19 +1619,40 @@ function absorb(j){
   if(typeof j.bleen === "number") st.bleen = j.bleen;
   if(typeof j.fcctl === "number") st.fcctl = j.fcctl;
   if(typeof j.fchs === "number") st.fchs = j.fchs;   // 1.1.08：遥控握手状态
+  if(typeof j.hsf === "number")  st.hsf  = j.hsf;    // 1.3.00：已计入的翻转次数 0/1/2
+  if(typeof j.hsms === "number") st.hsms = j.hsms;   // 1.3.00：距最近一帧的毫秒数
   if(typeof j.gfix === "number") st.gfix = j.gfix;
   if(typeof j.fcled === "number") st.fcled = j.fcled;
   if(typeof j.fclive === "number") st.fclive = j.fclive;
   if(typeof j.lnhi === "number") st.lnhi = j.lnhi;
   if(typeof j.tst === "number") st.tst = j.tst;      // v32.38：冻结自检状态
   if(typeof j.ramp === "number") st.ramp = j.ramp;   // v32.39：灰阶阶梯自检状态
+  if(typeof j.txp === "number") st.txp = j.txp;      // 1.2.01：发射功率
+  if(typeof j.dimw === "number") st.dimw = j.dimw;   // 1.3.02：关灯响应档位
   renderBleSw();
   renderFcCtl();
   renderGfix();
   renderTst();
   renderRamp();
+  renderTxPwr();
+  renderDim();
   if(typeof j.up === "number"){ upBase = j.up; upAt = Date.now(); }
+  absorbFcFrame(j);   // 1.1.09：模式 0 帧快照（预览条展示真实颜色）
   renderDev(j);
+}
+
+/* 1.1.09：解析飞控帧快照。frgb 形如 "FF0000,00FF00,…"（每颗 6 位 hex）。
+   非模式 0 时清掉，避免切回模式 0 时先闪一帧旧数据。 */
+function absorbFcFrame(j){
+  if((j.mode|0) !== 0){ fcRgb = []; return; }
+  var arr = [], parts = (j.frgb || "").split(",");
+  for(var i=0;i<parts.length;i++){
+    if(parts[i].length !== 6) continue;
+    var v = parseInt(parts[i], 16);
+    if(isNaN(v)) continue;
+    arr.push([(v>>16)&255, (v>>8)&255, v&255]);
+  }
+  fcRgb = arr;
 }
 
 function hhmmss(s){
@@ -1595,23 +1783,50 @@ function renderDev(j){
                      (((j.bdmax|0) === 0) ? " ✓ 一帧都没判反"
                       : (((j.bdmax|0) <= 8 && (j.bdn|0) <= 5) ? "（偶发判反，灯会个别闪）"
                       : "（判反多 —— 解码不稳，这就是灯忽明忽暗的来源）")) + "\n" +
-            "[RX  ] 帧头残位 " + (j.dropb|0) + " 位（已补齐成第 1 颗）· 断流 " + (j.gap|0) +
+            "[RX  ] " + (((j.hex|0) === 1)
+                        ? ("帧头对齐 ✓ 硬件从第一个边沿收 · 尾部余 " + (j.dropb|0) + " 位（丢弃，前面各颗不受影响）")
+                        : ("帧头残位 " + (j.dropb|0) + " 位（已补齐成第 1 颗）")) +
+                     " · 断流 " + (j.gap|0) +
                      " · 毛刺 " + (j.spk|0) + " · 合并 " + (j.mrg|0) +
                      " · 临界位 " + (j.near|0) + "\n" +
             "[RX  ] 存疑帧 " + (j.mis|0) + "（帧内出过断流/毛刺，那几帧颜色会错位）\n" +
             "[RX  ] 高位 " + (j.hmin|0) + "~" + (j.hmax|0) + "ns · 阈值 " + (j.thr|0) +
                      "ns · 最长位 " + (j.gmax|0) + "ns · 捕获 " + (j.cap|0) + "µs\n" +
             "[RX  ] 残片 " + (j.frag|0) + "（短 " + (j.frs|0) + " · 长 " + (j.fro|0) +
-                     " · 线常高 " + (j.drp|0) + "）· 幽灵边沿 " + (j.ghost|0) +
+                     " · 线常高 " + (j.drp|0) + "）· 帧头不齐 " + (j.hbad|0) +
+                     " · 幽灵边沿 " + (j.ghost|0) +
                      " · 静默 " + (j.mute|0) + " · 自愈 " + (j.rxs|0) +
                      " · 窗口超时 " + (j.capd|0) + "\n" +
-            "[RX  ] 飞控静默 " + (j.sil|0) + "s（距上一帧**解出来**的帧，不是中断次数）" +
+            /* 1.1.15：帧头不齐 = 这一笔接收的第一段电平不是长低（可能帧中途武装）。
+               只记数、不再丢帧：解码前本来就会跳掉开头的低电平段。 */
+            /* 1.1.11【采集链路分层诊断】零帧时靠这三个数定死锅在哪一层：
+               ISR进入(rxdone)=0 且 窗开(rxact)=1 → GPIO4 没有上升沿 → 信号没到板子（接线/飞控没发）；
+               ISR进入>0 但 判帧结束(rxseen)=0 → ISR 进了却没走完一帧 → 边沿/测宽问题；
+               窗没开(rxact=0) → 主循环没给采集（模式/互斥）。 */
+            /* 1.1.15：RMT错误(rmterr) = rmt_receive 的返回码。非 0 就说明「接收从未
+               武装成功」，任何接线检查都是白费——先看这个数。0 = 武装正常。 */
+            "[RX  ] 采集链 中断进入 " + (j.rxdone|0) + " · 帧结束 " + (j.rxseen|0) +
+                     " · 采集窗 " + ((j.rxact|0) ? "开" : "关") +
+                     " · RMT错误 " + (j.rmterr|0) +
+                     ((j.rmterr|0) !== 0
+                       ? "  ← 接收武装失败（RMT 参数/状态非法），一个边沿都收不到，与接线无关"
+                       : ((j.rxdone|0) === 0 && (j.rxact|0) === 1
+                         ? "  ← 窗开着但中断一次没进：GPIO4 无信号，查接线/飞控是否发帧"
+                         : ((j.rxdone|0) > 0 && (j.rxseen|0) === 0
+                           ? "  ← 中断进了但没走完帧：查边沿测宽"
+                           : ""))) + "\n" +
+            "[RX  ] 飞控静默 " + (j.sil|0) + "s（距上一帧「解出来」的帧，不是中断次数）" +
                      ((j.sil|0) > 2 ? " —— 真收不到了！" : "") + "\n" +
             "[RX  ] 线路原始 帧尾4颗 " + (j.head || "-") + "\n" +
             /* v32.43 诊断：前 8 颗（已按色序映射）。纯红时应该全是 FF0000（蓝绿为零）。
                出现 FFFFFF / 00FFFF 这类 = 0 码被判成 1（B/G 混进 1）；
                出现 FF8000 / 7FFF00 这类渐变 = 整帧平移（帧头位数算错），不是判错。 */
             "[RX  ] 前8颗 " + (j.rxh || "-") + "\n" +
+            /* 1.1.14【24 位网格体检】本帧前 24 个「1 码」的 bit 序号。
+               GRB 下 1 颗纯红 = G(8 个 0) + R(8 个 1) → 1 码应在 8~15；
+               2 颗纯红 → 8~15 与 32~39。若第二段是 36~43，帧内多插了 4 位，
+               后面每颗都会错位（现场「1 红 1 青 1 绿」就是这个）。 */
+            "[RX  ] 1码位置 " + (j.onepos || "-") + "\n" +
             /* v32.43 诊断：本帧高位直方图，16 段 × 100ns（0-100,100-200,…1500-1600ns）。
                前几段有量 = 0 码簇，靠后某段有量 = 1 码簇，中间段全 0 = 有救（调阈值）；
                中间每段都有几百上千位 = 两簇糊在一起，任何阈值都会误判 → 改硬件。 */
@@ -1627,14 +1842,19 @@ function renderDev(j){
                （16 个 0 码 + 8 个 1 码 × 24 位一盏）；全是 5 = 没有 1 码；
                11 段被切碎/拉长 = 信号质量问题。 */
             "[RX  ] 本帧位宽 " + (j.whs || "-") + "\n" +
-            /* v32.43 / 1.0.04：全黑帧一眼可辨 —— 一帧里 1 码 0 个，说明飞控这几帧发的
-               就是纯黑（BF 里颜色/亮度没生效，或者 LED 模式把颜色盖掉了）。
-               这条不是「判据不准」，判据再准也变不出颜色。 */
+            /* 1.1.12：原始边沿 RLE —— 记录点已移到「合并判据之前」，显示合并前单次波形。
+               H高L低=判据 ×连续个数；0/1=判成 0/1 码，x=被合并/噪声丢弃的段。
+               干净两簇 H≈350L≈800=0 与 H≈700L≈650=1 → 波形正常，查测宽/合并门限；
+               大量 L<150 的 x 段、H150~1600 → 线上波形异常，查接线/共地/飞控。 */
+            "[RX  ] 原始边沿 " + (j.edge || "-") + "\n" +
+            /* v32.43 / 1.0.04：全黑帧一眼可辨 —— 一帧里 1 码 0 个。
+               1.1.10：不再一口咬定「BF 内容黑」——先看上面「原始边沿」有没有 H≈700 的段：
+               有 → 线上有 1 码却被判/丢掉（判据问题）；没有 → 才是 BF 侧没发颜色。 */
             ((((j.ones|0) === 0 && (j.bits|0) >= 24) ||
               (function(f){var a=(f||"").split("/");return a.length===3 &&
                  (a[0]|0)>0 && (a[2]|0)===0;})(j.fb))
-              ? "[RX  ] ⚠ 飞控在发全黑帧：这一帧里 1 码 0 个 —— 内容就是黑的，与开关逻辑无关。" +
-                "去 BF 的 LED 页看预览是不是红的、亮度和 LEDLOW 有没有压住\n" : "") +
+              ? "[RX  ] ⚠ 本帧 1 码 0 个 —— 先看「原始边沿」：有 H≈700 段=判据丢了 1 码；" +
+                "只有 H≈300 段=线上真没颜色（查 BF 亮度/LEDLOW/接线）\n" : "") +
             // v32.37：纯色静止时 odif（帧间变化颗数）和 oiso（被抑制颗数）都应该接近 0。
             //   odif 长期非 0 且波动 → 解出来的帧本身在变；oiso 大 → 单颗跳变抑制在干活。
             // v32.38：把「变化」拆成「大幅（≥72，肉眼可见）/ 微差（1~71，抖动）」，再给最大差值。
@@ -1645,10 +1865,21 @@ function renderDev(j){
                      " · 开关 " + ((j.gfix|0) !== 0 ? "开" : "关（完全照收）") + "\n" +
             // 1.0.03 三态 + 1.1.08 握手：一眼分清「没接飞控」「LEDLOW 掐数据」「还没握手」
             "[FC  ] 灯效模式 " + ((j.fcctl|0) !== 1 ? "总开关已关 · 不看飞控"
-                     : ((j.fchs|0) !== 1 ? "未握手 · 本地灯效独立（拨两次遥控开关接管）"
+                     : ((j.fchs|0) !== 1 ? "未握手 · " + (j.hsf|0) + "/2 来回 · 静默 " +
+                                            ((j.hsms|0)/1000).toFixed(1) + "s（快拨：关0.4s / 开0.3s，两轮）"
                      : ((j.fclive|0) === 1 ? "已接管 · 飞控在发数据 · 显示当前模式"
                      : ((j.lnhi|0) === 1 ? "已接管 · 未接飞控（线悬空）· 本地灯效照跑"
                                           : "已接管 · 飞控静默（线被驱低）· LEDLOW 生效 · 一律全黑")))) + "\n" +
+            // 1.2.01【掉线取证】手机连上热点的一瞬间是整机电流的跃升点（AP 从只发 beacon
+            //   变成握手+DHCP+逐包 ACK）。若此时供电余量不足 → 掉压复位；若堆快耗尽 → panic。
+            //   两个数分开看：hmin（开机以来最低堆）很低（<20KB）偏内存问题；
+            //   hcn（手机连上那一刻的堆）正常而仍复位 → 偏供电问题。
+            //   wmk = 上次重启前无线最后完成的动作，能定位「死在哪一步」。
+            "[MEM] 堆 空闲 " + (j.heap|0) + " KB · 最低 " + (j.hmin|0) + " KB · 手机连上时 " +
+                     ((j.hcn|0) > 0 ? (j.hcn|0) + " KB" : "—") + " · 连过 " + (j.staN|0) + " 次" +
+                     " · 发射 " + (j.txp|0) + " dBm" +
+                     ((j.hmin|0) > 0 && (j.hmin|0) < 20 ? "  ← 最低值偏低，内存可能是瓶颈" : "") + "\n" +
+            "[BOOT] 上次无线落点 " + (j.wmk || "无记录") + "\n" +
             "[BOOT] " + (j.boot||"?") + "\n" +
             "[BOOT] 复位 " + rsn + lastSt;
   if(dbgOn && !logPaused) $("logbox").textContent = logText;
@@ -1673,6 +1904,18 @@ function pull(){
     var j = null;
     try{ j = JSON.parse(req.responseText); }catch(e){}
     if(!j || typeof j.mode !== "number"){ setLive(false, "异常"); return; }
+    /* 1.2.00：刷完固件后，已经打开的页面只轮询 JSON、不会自己重载 DOM，
+       表现就是「固件是新的、日志文案/机内手册还是上一版」（1.1.15 现场
+       就是这个坑：日志里看不到新增的 `RMT错误`）。这里发现固件版本和
+       URL 里的 ?v= 对不上就自动重载一次，不必再手动 Ctrl+F5。
+       服务端本来就会把 / 302 到 /?v=<版本>，所以重载后一定收敛，不会循环。 */
+    try{
+      var mv = /[?&]v=([^&]*)/.exec(location.search);
+      if(j.ver && (!mv || mv[1] !== j.ver)){
+        location.replace("/?v=" + encodeURIComponent(j.ver));
+        return;
+      }
+    }catch(e){}
     setLive(true, "在线 " + (j.sta|0));
     absorb(j);
     syncAll();
@@ -1702,6 +1945,8 @@ function px(i, n, t){
 
   switch(st.mode){
     case 0: {
+      /* 1.1.09：不再画假扫描光点 —— 有飞控帧就展示真实颜色（色序映射后，和 BF 预览同色）。
+         drawStrip 会优先用 pxRgb() 直接画 rgb()；这里保留旧式作为「没收到帧」时的提示。 */
       var q = ((t / 2600) % 1);
       var dd0 = Math.abs(i / d - q);
       v = 0.14 + 0.86 * Math.exp(-dd0 * dd0 * 90);
@@ -1754,6 +1999,14 @@ function px(i, n, t){
   return [h, s, v];
 }
 
+/* 1.1.09：模式 0 真实帧预览 —— 返回第 i 颗的 [r,g,b]（0~255），
+   没数据（无飞控帧 / 非模式 0）返回 null，交给 px() 画旧式提示。 */
+function pxRgb(i){
+  if(st.mode !== 0 || !fcRgb.length) return null;
+  if(i >= fcRgb.length) return [0,0,0];   // 飞控实际颗数少于灯带长度：超出部分灭
+  return fcRgb[i];
+}
+
 function drawStrip(t){
   var cv = $("cv");
   if(!cv) return;
@@ -1777,8 +2030,9 @@ function drawStrip(t){
 
   for(var i=0;i<n;i++){
     var x = pad + gap * (i + 0.5);
-    var c = px(i, n, t);
-    var v = c[2];
+    var rgb = pxRgb(i);            // 1.1.09：模式 0 真实帧优先
+    var c = rgb ? null : px(i, n, t);
+    var v = rgb ? Math.max(rgb[0],rgb[1],rgb[2])/255 : c[2];
 
     g.beginPath();
     g.arc(x, cy, Math.max(r, 1), 0, 6.2832);
@@ -1786,8 +2040,15 @@ function drawStrip(t){
     g.fill();
 
     if(v > 0.015){
-      var l = 13 + 47 * Math.min(1, v);
-      var col = "hsl(" + c[0].toFixed(0) + "," + c[1].toFixed(0) + "%," + l.toFixed(1) + "%)";
+      var col;
+      if(rgb){
+        // 1.1.09：真实帧直接按 rgb 画，**不乘本板亮度** —— 固件透明转发也不做亮度，
+        // 两边同口径才能对照；乘了会让预览比实物暗，反而看不出色序问题。
+        col = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
+      }else{
+        var l = 13 + 47 * Math.min(1, v);
+        col = "hsl(" + c[0].toFixed(0) + "," + c[1].toFixed(0) + "%," + l.toFixed(1) + "%)";
+      }
       g.fillStyle = col;
       g.shadowColor = col;
       g.shadowBlur = 4 + 11 * v;
@@ -1829,6 +2090,10 @@ var tstRow = $("tstRow");
 if(tstRow) tstRow.addEventListener("click", toggleTst);
 var rampRow = $("rampRow");
 if(rampRow) rampRow.addEventListener("click", toggleRamp);
+var txpBtnEl = $("txpBtn");
+if(txpBtnEl) txpBtnEl.addEventListener("click", cycleTxPwr);   // 1.2.01：发射功率逐档调
+var dimBtnEl = $("dimBtn");
+if(dimBtnEl) dimBtnEl.addEventListener("click", cycleDim);     // 1.3.02：关灯响应逐档调
 
 /* ================= 设备页：日志开关 ================= */
 $("dbgRow").addEventListener("click", function(){

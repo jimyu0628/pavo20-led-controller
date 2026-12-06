@@ -156,16 +156,31 @@ void ledOutInit() {
 void ledOutWaitIdle() {
 }
 
-// ---------- 发送一帧 ----------
+// ---------- 编码：原始字节流 → SPI 波形（1.1.09 透明转发）----------
+// 与 encodeStrip 的唯一区别：不做 RGB→GRB 重排，字节按传入顺序原样发出。
+// 飞控线上是 GRB 就发 GRB、是 BGR 就发 BGR —— 灯带收到什么就显示什么，
+// 用它对照 web 的「色序映射后」预览，一眼就能看出色序设置对不对。
+static int encodeRaw(const uint8_t* bytes, int nleds, uint8_t* buf) {
+    uint32_t acc = 0;
+    int nb = 0;
+    int o = 0;
+    for (int i = 0; i < nleds * 3; i++) {
+        uint8_t v = bytes[i];
+        for (int k = 7; k >= 0; k--) {          // MSB first（与线上顺序一致）
+            acc = (acc << 3) | ((v & (1u << k)) ? 0x6u : 0x4u);
+            nb += 3;
+            if (nb >= 8) { nb -= 8; buf[o++] = (uint8_t)(acc >> nb); }
+        }
+    }
+    if (nb > 0) buf[o++] = (uint8_t)(acc << (8 - nb));
+    memset(buf + o, 0, SPI_RESET_BYTES);
+    return o + SPI_RESET_BYTES;
+}
+
+// ---------- 公共发送（SPI DMA 事务 + 校验 + 连发）----------
 // v32.32：SPI 没有「队列卡死」这回事 —— 每次事务都是独立的 DMA 描述符，
 // 失败了下次重来就行，不存在旧版 RMT 里「事务永远等不到完成中断」的死锁。
-void showStrip(const RGB* leds, int n) {
-    if (s_spi == NULL) return;          // 未就绪：跳过，避免报错刷屏
-    if (n <= 0) n = 1;
-    if (n > STRIP_MAX_LEDS) n = STRIP_MAX_LEDS;
-
-    if (s_txLock) xSemaphoreTake(s_txLock, portMAX_DELAY);
-    int len = encodeStrip(leds, n, s_spiBuf);
+static void transmitBuf(int len) {
     // v32.38：把长度凑成 4 的整数倍。SPI 走 DMA 时按 32 位字搬运，
     // 尾部的非整字部分曾出现过被多带/丢字节的情况；补的这几个字节是 0x00，
     // 对 WS2812 来说就是继续拉低（复位段），对时序只有好处没有坏处。
@@ -193,5 +208,24 @@ void showStrip(const RGB* leds, int n) {
     } else {
         g_txCount++;
     }
+}
+
+void showStrip(const RGB* leds, int n) {
+    if (s_spi == NULL) return;          // 未就绪：跳过，避免报错刷屏
+    if (n <= 0) n = 1;
+    if (n > STRIP_MAX_LEDS) n = STRIP_MAX_LEDS;
+    if (s_txLock) xSemaphoreTake(s_txLock, portMAX_DELAY);
+    int len = encodeStrip(leds, n, s_spiBuf);
+    transmitBuf(len);
+    if (s_txLock) xSemaphoreGive(s_txLock);
+}
+
+void showRawBytes(const uint8_t* bytes, int n) {
+    if (s_spi == NULL || bytes == NULL) return;
+    if (n <= 0) return;
+    if (n > FC_MAX_LEDS) n = FC_MAX_LEDS;   // 原始字节快照上限 = 飞控缓冲上限
+    if (s_txLock) xSemaphoreTake(s_txLock, portMAX_DELAY);
+    int len = encodeRaw(bytes, n, s_spiBuf);
+    transmitBuf(len);
     if (s_txLock) xSemaphoreGive(s_txLock);
 }

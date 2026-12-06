@@ -17,6 +17,10 @@ void ledOutInit();
 // 把 leds 前 n 颗编码为 WS2812 时序并发送（GRB 顺序）。
 // v32.32：DMA 传输是同步的（返回时已全部发完），所以它天然是「阻塞到发完」。
 void showStrip(const RGB* leds, int n);
+// 1.1.09：原始字节流直出（透明转发）
+//   bytes = n*3 字节，顺序即飞控线上原样（未经色序映射/亮度/比例）
+//   按 MSB-first 编码成 WS2812 波形，灯带收到什么就显示什么
+void showRawBytes(const uint8_t* bytes, int n);
 
 // v32.32：保留接口，现在是空实现 —— SPI+DMA 的 showStrip 返回时就已经发完了，
 // 不需要再等。留着是为了不改主循环的时序结构（也兼容以后换回异步输出）。

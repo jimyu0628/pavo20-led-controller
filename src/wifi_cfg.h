@@ -37,6 +37,29 @@ int wifiCfgIdleLeft();
 // DNS 劫持（captive portal）是否绑定成功：1=ok 0=fail/未启动
 int wifiCfgDnsOk();
 
+// ===== 1.2.01：掉线（复位）取证 =====
+// 现场症状「手机连上热点后打不开页面、随即热点消失、重新搜不到」只有一个解释：
+// 芯片复位了（热点关了还能再开；复位后 dbl 标志已清，不会再开热点）。
+// 复位原因（掉压/看门狗/异常）由 main 的 BOOT 行给出；这里补充「崩在哪一步」：
+//   wifiCfgLastMark() = 上次重启前无线最后完成的动作 + 当时跑了多少秒。
+// 内存水位用来区分「内存耗尽 → panic」和「纯供电掉压」：
+//   heap 当前空闲 / hmin 开机以来最低 / hcn 手机连上那一刻（0=本次没连过）。
+const char* wifiCfgLastMark();
+void wifiCfgRestoreMark();   // 开机早期调用一次即可（无线不开时也能读出上次落点）
+const char* wifiMarkName(unsigned c);
+int wifiCfgHeapNowKb();
+int wifiCfgHeapMinKb();
+int wifiCfgHeapAtConnKb();
+int wifiCfgStaConnN();
+// 1.2.01：WiFi 发射功率（dBm，5~20，默认 5）。弱供电现场把它调低是「保热点」
+//   最直接的手段；调高则换覆盖距离。断电记忆，改完立刻生效。
+int  webGetTxPwr();
+void webSetTxPwr(int v);
+// 1.3.02：关灯响应档位 —— 0=快 250ms / 1=标准 350ms（默认）/ 2=保守 1200ms。
+//   只影响「拨 LEDLOW 关 → 全黑」的判灭窗；拨「开」本来就是收到帧立即恢复。
+int  webGetDim();
+void webSetDim(int v);
+
 // ---- Web 设置接口（由 main.cpp 实现，读写主程序状态） ----
 void webNoteUserOp(); // 1.1.01：网页有实质操作 → 退出蓝闪提醒 + 会话续期
 int  webGetMode();
@@ -67,6 +90,8 @@ int  webGetFcCtl();      // 是否启用接管 0/1
 int  webGetFcHandshake();// 1.1.08：飞控遥控是否已拨两次握手接管 0/1
 int  webGetFcLed();      // 飞控当前要求：1=亮 0=灭
 int  webGetFcLive();     // 1=最近收到过帧 0=静默（静默时再看 lnhi 决定是否关灯）
+int  webGetFcHsCount();  // 1.3.00：握手已计入的翻转次数 0/1/2（2=已接管）
+int  webGetFcSilentMs(); // 1.3.00：距最近一帧的毫秒数（>1200 才算一次 LEDLOW 生效）
 int  webGetFcLine();     // 1.0.03：空闲电平 1=高（未接飞控）0=低（飞控在线、停发数据）
 void webSetFcCtl(int v); // 开/关接管，即时生效，断电记忆
 // v32.37：单颗跳变抑制 —— 纯色时「个别灯随机亮/灭」的输出端兜底。
@@ -93,6 +118,10 @@ void webSetTest(int on);
 //   不同的次数（画面静止时必须恒 0）。两者都 0 而灯还在变 → 只可能是灯珠侧硬件。
 int  webGetRxBitDiffMax();
 int  webGetRxBitDiffN();
+// 1.1.11：采集链路分层诊断（零帧时区分信号/中断/采集窗三层）
+int  webGetRxDone();
+int  webGetRxSeen();
+int  webGetRxAct();
 unsigned webGetTxSum();
 int  webGetTxSumChg();
 int  webGetTxRepeat();   // 每帧连发几遍（v32.39 默认 2）

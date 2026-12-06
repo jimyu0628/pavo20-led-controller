@@ -20,6 +20,7 @@
 #include "config.h"        // STRIP_MAX_LEDS（网页里「灯带长度」的上限）
 #include "fc_input.h"      // 网页调试区显示飞控帧计数
 #include "msp_tcp.h"       // v32.21：mspTcpDiag()，「连接」页显示飞控链路状态
+#include "esp_heap_caps.h" // 1.2.01：内存水位取证（空闲/历史最低/手机连上那一刻）
 
 // ============================================================
 // WiFi 热点 + Web 设置（AP 模式，ESP32-C3）
@@ -37,7 +38,7 @@
 #define WIFI_MAX_CONN   4
 
 // 全局状态（需在 dnsTask / sendState 等使用处之前定义）
-static char s_bootInfo[512] = "n/a";     // 开机信息（Web 调试区显示）
+static char s_bootInfo[768] = "n/a";     // 开机信息（Web 调试区显示；1.2.01 加长，中文 3 字节/字）
 static char s_ip[16] = "192.168.4.1";    // v32.21：网页「连接」页要显示，init 里取一次真实值
 static volatile int s_dnsOk = 0;         // DNS 劫持是否绑定成功
 // v32.14：自动关闭策略大改。以前的「5 分钟无访问就关」太短——插线、找热点、翻网页
@@ -66,15 +67,111 @@ static volatile uint64_t s_lastHttpUs = 0; // 最后 HTTP 请求时刻（µs）
 static volatile uint64_t s_lastActUs  = 0; // v32.20：最后一次「有人在用无线」的时刻（µs）
 static char s_cfgStr[64];                  // 启动时缓存 "SSID/IP" 供心跳显示（SSID 最长 32 + IP 15 + 前缀后缀，64 防截断警告）
 
+// ============================================================
+// 1.2.01【现场取证】无线侧「最后完成动作」快照 + 内存水位
+//
+// 为什么单独做一套，而不复用 main.cpp 的 stageMark：
+//   主循环每帧都 stageMark(STAGE_IDLE)。崩在 WIFI_EVENT / httpd handler / DNS 任务里时，
+//   那个「阶段落点」早就被 IDLE 覆盖了，重启后看什么都是「主循环空闲」——等于没证据。
+//   这里只在无线侧打标，不参与主循环，且放在 RTC_NOINIT 段（软重启保留、掉电才丢），
+//   重启后能读出来「上次死之前无线最后做到哪一步」。
+//
+// 判读：热点消失 + 落点停在「手机已连接」→ 崩在连接建立之后的处理里（本次要查的重点）；
+//       落点停在「AP 已启动」→ 手机压根没连上来；
+//       落点停在「/api/state」→ 页面轮询阶段崩（内存/栈）。
+// ============================================================
+#define WMARK_MAGIC 0xA5000000u
+#define WMK_NONE   0
+#define WMK_AP     1   // AP 热点起来了
+#define WMK_HTTPD  2   // httpd 起来了（含路由注册完）
+#define WMK_DNS    3   // DNS 劫持绑定成功
+#define WMK_CONN   4   // 手机连上事件（连接瞬间，电流跃升点）
+#define WMK_CONNDH 5   // 手机拿到 IP（DHCP 分配完成）
+#define WMK_DISC   6   // 手机断开
+#define WMK_ROOT   7   // GET /（页面本体）
+#define WMK_STATE  8   // GET /api/state（每秒轮询）
+#define WMK_SET    9   // /api/set（写入参数）
+#define WMK_OTA    10  // /ota 上传
+#define WMK_OFF    11  // 关闭无线（有序关闭，不是崩溃）
+#define WMK_CP     12  // 手机联网探测（captive portal 302）
+#define WMK_DNSQ   13  // DNS 查询（手机在解析域名）
+
+RTC_NOINIT_ATTR static uint32_t s_wmk;      // 高 8 位 magic，低 8 位动作码
+RTC_NOINIT_ATTR static uint32_t s_wmkUp;    // 打标那一刻的运行秒数
+static uint32_t s_wPrev = 0;                // 上次（重启前）留下的动作码
+static uint32_t s_wPrevUp = 0;              // 上次打标时已跑了多少秒
+static volatile uint32_t s_staConnN = 0;    // 本次开机手机连上来的次数（含重连）
+
+static void wMark(uint8_t code) {
+    s_wmk   = WMARK_MAGIC | (uint32_t)code;
+    s_wmkUp = (uint32_t)(esp_timer_get_time() / 1000000);
+}
+
+const char* wifiMarkName(uint32_t c) {
+    switch (c) {
+        case WMK_AP:     return "AP已启动";
+        case WMK_HTTPD:  return "httpd已启动";
+        case WMK_DNS:    return "DNS已就绪";
+        case WMK_CONN:   return "手机已连接";
+        case WMK_CONNDH: return "手机已拿到IP";
+        case WMK_DISC:   return "手机断开";
+        case WMK_ROOT:   return "打开页面";
+        case WMK_STATE:  return "页面轮询";
+        case WMK_SET:    return "写入参数";
+        case WMK_OTA:    return "OTA上传";
+        case WMK_OFF:    return "关闭无线";
+        case WMK_CP:     return "联网探测";
+        case WMK_DNSQ:   return "DNS查询";
+        default:         return "无记录";
+    }
+}
+
+// 返回「上次重启前无线最后完成的动作」+ 当时跑了多少秒（静态缓冲，供 BOOT 行用）
+const char* wifiCfgLastMark() {
+    static char b[48];
+    snprintf(b, sizeof(b), "%s@%us", wifiMarkName(s_wPrev), (unsigned)s_wPrevUp);
+    return b;
+}
+
+// 1.2.01：单独提供「读取上次落点」——因为崩溃后重启时无线默认不开（双击标志已清），
+//   wifiCfgInit 根本不会被调用，但 BOOT 行仍然要显示上次死在无线哪一步。
+void wifiCfgRestoreMark() {
+    if ((s_wmk & 0xFF000000u) == WMARK_MAGIC) {
+        s_wPrev   = s_wmk & 0xFFu;
+        s_wPrevUp = s_wmkUp;
+    } else {
+        s_wPrev = WMK_NONE;
+        s_wPrevUp = 0;
+    }
+}
+
+// 内存水位（KB）：now = 当前空闲，min = 开机以来最低，conn = 手机连上那一刻
+static volatile uint32_t s_heapAtConnKb = 0;   // 0 = 本次还没连过
+int wifiCfgHeapNowKb()  { return (int)(heap_caps_get_free_size(MALLOC_CAP_DEFAULT) / 1024); }
+int wifiCfgHeapMinKb()  { return (int)(heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT) / 1024); }
+int wifiCfgHeapAtConnKb() { return (int)s_heapAtConnKb; }
+int wifiCfgStaConnN()   { return (int)s_staConnN; }
+
 // ---------- 内部 ----------
 static esp_err_t wifiStopAll(); // v32.21：返回错误码，关闭失败要能重试
 
 // ---------- WiFi 事件：手机连上 ----------
 static void wifiEvt(void* arg, esp_event_base_t base, int32_t id, void* data) {
-    (void)arg; (void)base; (void)data;
+    (void)arg; (void)base;
     if (id == WIFI_EVENT_AP_STACONNECTED) {
+        // 1.2.01【关键取证】这是整机电流的跃升点（AP 从只发 beacon 变成握手+DHCP+ACK），
+        //   也是「连上就掉线」现场唯一的时间锚点。先记内存水位，再打标，
+        //   崩在这之后就能从 BOOT 行看到「手机已连接 @xx s + 当时只剩 N KB」。
+        const uint32_t freeKb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_DEFAULT) / 1024);
+        s_heapAtConnKb = freeKb;
         s_everConnected = true;
-        printf("[WiFi] 手机已连接（进入保持期）\n");
+        s_staConnN = (uint32_t)(s_staConnN + 1);
+        wMark(WMK_CONN);
+        printf("[WiFi] 手机已连接（进入保持期）heap=%uKB\n", (unsigned)freeKb);
+    } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
+        // 断开本身是正常事件；但如果紧跟崩溃，落点就停在这里 → 一眼看出是掉线瞬间死的
+        wMark(WMK_DISC);
+        printf("[WiFi] 手机断开 heap=%dKB\n", wifiCfgHeapNowKb());
     }
 }
 
@@ -132,7 +229,10 @@ static void sendState(httpd_req_t* req) {
     // v32.33：改 static。这条串已经 800 字节上下，放在栈上要占 httpd 任务
     // 默认 4KB 栈的 1/4，再叠 snprintf 内部开销，是「偶发重启」的可疑点之一。
     // httpd 是单线程串行处理，static 不会有并发问题。
-    static char buf[2048];
+    // 1.1.09：新增 frgb（整条映射后 RGB，最多 64 颗 ×7=448 字符）+ fraw（前 8 颗原始字节），
+    // 加大到 3072。1.1.10：再加 edge（原始边沿 RLE，最多 96 段 ×20≈1920），
+    // 加大到 6144。仍是 static，不占 httpd 任务栈；httpd 单线程串行无并发问题。
+    static char buf[6144];
     // v32.27：把最近一帧前 4 颗灯的「线路原始字节」也吐给网页（形如 00FF00 00FF00 …）。
     // 飞控设成纯红时：原始字节里哪个位置是 FF，就说明字节序是哪个 —— 排颜色问题时
     // 不用猜、也不用插 USB 看串口，网页日志里直接能对。
@@ -144,10 +244,16 @@ static void sendState(httpd_req_t* req) {
     fcRxHistStr(hist, sizeof(hist));
     // v32.39e：跨帧直方图 / 帧分桶 / 本帧位宽 RLE（static：sendState 单线程串行，
     // 且 httpd 任务栈只有 4KB，别再往栈上压几百字节）
-    static char hwin[96], fbs[16], wrle[256];
+    static char hwin[96], fbs[16], wrle[256], edge[512];
     fcRxHistWinStr(hwin, sizeof(hwin));
     fcRxFbStr(fbs, sizeof(fbs));
     fcRxWidthRle(wrle, sizeof(wrle));
+    fcRxEdgeRle(edge, sizeof(edge));   // 1.1.10：原始边沿 RLE（无判据，连被丢的位也看得见）
+    // 1.1.09：模式 0 透明转发对照用 —— 映射后 RGB 全条 + 前 8 颗线上原始字节
+    static char frgb[480], fraw[80], fone[96];
+    fcRxMappedHex(frgb, sizeof(frgb));
+    fcRxRawHex(fraw, sizeof(fraw));
+    fcRxOnePos(fone, sizeof(fone));    // 1.1.14：本帧 1 码的 bit 位置（查 24 位网格错位）
     snprintf(buf, sizeof(buf),
              "{\"mode\":%d,\"color\":%d,\"spd\":%d,\"bright\":%d,\"count\":%d,\"maxc\":%d,"
              "\"cal\":%d,\"ssid\":\"%s\",\"ip\":\"%s\",\"sta\":%d,\"idle\":%d,"
@@ -157,10 +263,12 @@ static void sendState(httpd_req_t* req) {
              "\"hwin\":\"%s\",\"fb\":\"%s\",\"whs\":\"%s\","
              "\"df\":%u,\"dlms\":%u,"
              "\"bad\":%u,\"frag\":%u,\"clamp\":%u,\"ghost\":%u,\"mute\":%u,\"hmin\":%u,\"hmax\":%u,\"lomax\":%u,\"thr\":%u,"
-             "\"dropb\":%u,\"cap\":%u,\"ratio\":%d,\"need\":%d,\"bleen\":%d,\"capd\":%d,"
+             "\"hex\":%d,\"hbad\":%u,\"dropb\":%u,\"cap\":%u,\"ratio\":%d,\"need\":%d,\"bleen\":%d,\"capd\":%d,"
              // 1.0.03：飞控 LEDLOW 总开关（fcctl=接不接管，fcled=允许亮(1)/一律灭(0)，
              // fclive=最近有没有读到帧，lnhi=空闲电平：1=线高(未接飞控) 0=线低(飞控在线但停发))
              "\"fcctl\":%d,\"fchs\":%d,\"fcled\":%d,\"fclive\":%d,\"lnhi\":%d,"
+             // 1.3.00：握手进度 hsf=已计入翻转次数(0/1/2) / hsms=距最近一帧毫秒（>1200 才算一次）
+             "\"hsf\":%d,\"hsms\":%d,"
              // 1.0.04：本帧结论量 —— ones=1 码个数（0=飞控在发全黑帧）
              //   h0/h1 = 判 0 / 判 1 的高电平均值（ns），两者的距离决定阈值放得对不对
              "\"ones\":%u,\"onest\":%u,\"h0\":%u,\"h1\":%u,"
@@ -182,7 +290,18 @@ static void sendState(httpd_req_t* req) {
              //   txsum = 交给 DMA 的字节流校验和，txchg = 与上一帧不同的次数（静止时必须 0）；
              //   ramp = 灰阶自检，rep/rus = 每帧连发遍数 / 帧内复位时长
              "\"bdmax\":%d,\"bdn\":%d,\"txsum\":%u,\"txchg\":%u,\"ramp\":%d,\"rep\":%d,\"rus\":%d,"
-             "\"hvmin\":%u,\"hvmax\":%u,\"gms\":%u}",
+             "\"hvmin\":%u,\"hvmax\":%u,\"gms\":%u,"
+             // 1.1.09：模式 0 对照 —— frgb=映射后 RGB 全条（与 BF 预览同色），
+             //   fraw=线上原始字节前 8 颗（实物透明转发发出去的就是这个顺序）
+             // 1.1.10：edge=本帧前96位原始边沿RLE（判据之外记录，定位「线上有没有1码」）
+             // 1.1.11：rxdone/rxseen/rxact = ISR 进入次数/判帧结束次数/采集窗开关，
+             //   零帧时靠这三个数区分「信号没到板子 / 中断没挂上 / 采集窗没开」
+             "\"frgb\":\"%s\",\"fraw\":\"%s\",\"edge\":\"%s\",\"onepos\":\"%s\","
+             "\"rxdone\":%u,\"rxseen\":%u,\"rxact\":%d,\"rmterr\":%d,"
+             // 1.2.01：掉线取证 —— txp 当前发射功率(dBm) / heap 当前空闲(KB) /
+             //   hmin 开机以来最低(KB) / hcn 手机连上那一刻(KB) / staN 连上来几次 /
+             //   wmk 上次重启前无线最后完成的动作（"手机已连接@37s"）
+             "\"txp\":%d,\"dimw\":%d,\"heap\":%d,\"hmin\":%d,\"hcn\":%d,\"staN\":%d,\"wmk\":\"%s\"}",
              webGetMode(), webGetColor(), webGetSpeed(), webGetBright(),
              webGetCalib(), STRIP_MAX_LEDS,
              webIsCalibrating() ? 1 : 0,
@@ -198,10 +317,11 @@ static void sendState(httpd_req_t* req) {
              (unsigned)g_rxGhost, (unsigned)g_rxMute,
              (unsigned)g_rxHiMinNs, (unsigned)g_rxHiMaxNs,
              (unsigned)g_rxLoMaxNs, (unsigned)g_rxThrNs,
-             (unsigned)g_rxDropBits, (unsigned)g_rxCapUs,
+             fcRxHeadExact(), (unsigned)g_rxHeadBad, (unsigned)g_rxDropBits, (unsigned)g_rxCapUs,
              webGetRatio(), webGetFcNeed(),
              webGetBleAdv(), webGetCapDrop(),
              webGetFcCtl(), webGetFcHandshake(), webGetFcLed(), webGetFcLive(), webGetFcLine(),
+             webGetFcHsCount(), webGetFcSilentMs(),
              (unsigned)g_rxOnes, (unsigned)g_rxOnesThr, (unsigned)g_rxH0Ns, (unsigned)g_rxH1Ns,
              webGetTxRate(), webGetTxFail(), webGetLoopGap(),
              webGetFcSilent(), webGetRxReset(),
@@ -216,7 +336,11 @@ static void sendState(httpd_req_t* req) {
              webGetRxBitDiffMax(), webGetRxBitDiffN(),
              webGetTxSum(), webGetTxSumChg(), webGetRamp(),
              webGetTxRepeat(), webGetTxResetUs(),
-             (unsigned)g_rxHaveMin, (unsigned)g_rxHaveMax, (unsigned)g_rxGapMs);
+             (unsigned)g_rxHaveMin, (unsigned)g_rxHaveMax, (unsigned)g_rxGapMs,
+             frgb, fraw, edge, fone,
+             (unsigned)g_rxDone, (unsigned)g_rxSeen, webGetRxAct(), fcRxErr(),
+             webGetTxPwr(), webGetDim(), wifiCfgHeapNowKb(), wifiCfgHeapMinKb(),
+             wifiCfgHeapAtConnKb(), wifiCfgStaConnN(), wifiCfgLastMark());
     httpd_resp_set_hdr(req, "Content-Type", "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_sendstr(req, buf);
@@ -230,6 +354,7 @@ static void sendState(httpd_req_t* req) {
 // 老的 GET /api/set?mode=3 也还认，方便用 curl 单个调。
 static esp_err_t handler_set(httpd_req_t* req) {
     touchHttp();
+    wMark(WMK_SET);   // 1.2.01：落点「写入参数」——崩在解析/写 NVS 里能看出来
     char q[192];
     if (req->method == HTTP_POST) {
         int len = (int)req->content_len;
@@ -263,6 +388,8 @@ static esp_err_t handler_set(httpd_req_t* req) {
         if (httpd_query_key_value(q, "gfix",   v, sizeof(v)) == ESP_OK) webSetGlitchFix(atoi(v)); // v32.37
         if (httpd_query_key_value(q, "tst",    v, sizeof(v)) == ESP_OK) webSetTest(atoi(v));       // v32.38
         if (httpd_query_key_value(q, "ramp",   v, sizeof(v)) == ESP_OK) webSetRamp(atoi(v));       // v32.39
+        if (httpd_query_key_value(q, "txp",    v, sizeof(v)) == ESP_OK) webSetTxPwr(atoi(v));      // 1.2.01
+        if (httpd_query_key_value(q, "dimw",   v, sizeof(v)) == ESP_OK) webSetDim(atoi(v));       // 1.3.02
     }
     if (q[0]) webNoteUserOp(); // 1.1.01：真有参数变更才算用户操作；页面每秒轮询 /api/state 不算
     webApplyNow(); // 立即生效（灭灯/渲染）
@@ -273,6 +400,7 @@ static esp_err_t handler_set(httpd_req_t* req) {
 // ---------- HTTP：状态 ----------
 static esp_err_t handler_state(httpd_req_t* req) {
     touchHttp();
+    wMark(WMK_STATE);  // 1.2.01：每秒轮询都会把落点推到这一格
     sendState(req);
     return ESP_OK;
 }
@@ -300,6 +428,7 @@ static esp_err_t handler_reboot(httpd_req_t* req) {
 // 所以这里不再做 @@DEVNAME@@ 文本替换，直接整块发出去即可。
 static esp_err_t handler_root(httpd_req_t* req) {
     touchHttp();
+    wMark(WMK_ROOT);   // 1.2.01：落点「打开页面」——页面本体（几十 KB）发送阶段崩能看出来
     // 1.1.06：把主页 URL 绑到固件版本（/?v=1.1.06），根治「刷完固件页面还是旧的」。
     // 手机自带浏览器常无视 Cache-Control:no-cache，继续用缓存里的旧 HTML——
     // 表现为灯效已经变了，但模式名/预览/手册还是上一版。URL 随版本变化后，
@@ -357,6 +486,7 @@ static void dnsTask(void* arg) {
     }
     s_dnsOk = 1;
     printf("[WiFi] DNS captive: 53 -> 192.168.4.1\n");
+    wMark(WMK_DNS);   // 1.2.01：DNS 绑定成功也算一个落点（手机连上后第一个被打到的常驻任务）
     char buf[512];
     uint8_t out[600];
     for (;;) {
@@ -372,6 +502,7 @@ static void dnsTask(void* arg) {
         }
         if (n < 12) continue;
         s_dnsQ = s_dnsQ + 1;                          // v32.15：统计 DNS 查询数（volatile 用 ++ 会告警）
+        wMark(WMK_DNSQ);                              // 1.2.01：落点推进到「手机在解析域名」
         // v32.12：按 QTYPE 分开应答——A 查询给 192.168.4.1，AAAA/其它回空(NOERROR)。
         // 原来不分类型一律塞 A 记录，手机解析 AAAA 时对不上，网络探测反而失败。
         int pos = 12;
@@ -417,6 +548,7 @@ static esp_err_t handler_captive(httpd_req_t* req) {
         return sendPlain404(req);
     }
     touchHttp();
+    wMark(WMK_CP);   // 1.2.01：落点「联网探测」——手机连上后第一波并发请求都打在这里
     // v32.17：favicon 单独回 204。之前它也 302 回首页，于是每开一次页面就多一轮
     // 「favicon 302 → 首页 200」，日志里还跟着一串 error in recv : 104（客户端等不到
     // 图标直接 RST）。回空 204 最省事，浏览器不会再要。
@@ -481,6 +613,7 @@ static TaskHandle_t s_pwrTask = NULL;
 // 真正动手：先停 WiFi → 停 httpd → 释放驱动。返回第一个非 OK 的错误码。
 static esp_err_t wifiStopAll() {
     esp_err_t e1 = ESP_OK, e2 = ESP_OK, e3 = ESP_OK;
+    wMark(WMK_OFF);   // 1.2.01：落点「关闭无线」——重启后看到这个说明是有序关闭，不是崩溃
 
     // ① 先停 WiFi：连接立刻断，后面 httpd_stop 不会被 keep-alive 挂住（本轮修的核心）
     if (s_wifiUp) {
@@ -557,6 +690,11 @@ static void shutdownRequest(const char* why) {
 
 // ---------- 初始化 ----------
 void wifiCfgInit() {
+    // 1.2.01：先把上一次留下的无线落点读出来（RTC 内存，软重启保留），再覆盖它
+    wifiCfgRestoreMark();
+    s_heapAtConnKb = 0;
+    s_staConnN = 0;
+    wMark(WMK_AP);   // 从这一刻起，任何崩溃都会被记成「AP 已启动」起步
     // IDF 初始化顺序（缺一不可）：netif → event_loop → AP netif → wifi_init
     // 每一步收集返回码进 s_cfgStr（心跳每秒可见；启动 printf 可能被 USB 串口吞掉）
     esp_err_t e1 = esp_netif_init();
@@ -616,6 +754,16 @@ void wifiCfgInit() {
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.max_uri_handlers = 12; // 7 精确路由 + 2 OTA + 2 通配（v32.21 多了 POST /api/set）
     hc.stack_size = 4096;     // OTA handler 大缓冲均为 static，不占任务栈（省内存给 BLE）
+    // ===== 1.2.01【现场取证 / 也是保护】 =====
+    // 手机连上热点的一瞬间，系统会同时并发好几条连接做联网探测
+    // （安卓 generate_204、苹果 hotspot-detect.html、各家 ROM 的 mtuprobe…），
+    // 每个 socket 都要占一份 lwIP 控制块 + httpd 缓冲。默认 7 条一起压上来时，
+    // 若此刻堆已经紧张（BLE 协议栈 + RMT + DNS + MSP TCP 都在），
+    // 分配失败就可能直接 panic ——现场表现正是「连上就掉线、热点消失、再也回不来」。
+    // 收到 4 条：够浏览器用（HTTP/1.1 单域并发 6，但探测请求会被 302/204 立刻关掉），
+    // 峰值内存压力砍掉近一半。超出的连接由 lwIP 排队而不是直接吃内存。
+    hc.max_open_sockets = 4;
+    hc.lru_purge_enable = true; // 槽位紧张时回收最久没动静的连接，避免被探测请求占死
     // ===== v32.16 关键修复 =====
     // HTTPD_DEFAULT_CONFIG() 里 uri_match_fn 是 NULL，此时 httpd 内部走的是
     //   hd->config.uri_match_fn ? ... : httpd_uri_match_simple(...)
@@ -651,6 +799,11 @@ void wifiCfgInit() {
         httpd_register_err_handler(s_httpd, HTTPD_405_METHOD_NOT_ALLOWED, handler_captive_err);
         printf("[WiFi] 热点 %s 已开启；无人使用满 15 分钟才会自动关 WiFi + 蓝牙\n", WIFI_SSID);
         printf("[CP] 通配路由已启用（uri_match_fn=wildcard），探测请求一律 302 → http://192.168.4.1/\n");
+        // 1.2.01：把「起服务这一刻」的水位打出来，和手机连上时的水位一比，
+        //   就知道内存是被谁吃掉的（httpd 起来后掉很多 = 路由/缓冲；连上后再掉 = 并发连接）
+        printf("[WiFi] 服务就绪 heap=%dKB min=%dKB sockets=%d\n",
+               wifiCfgHeapNowKb(), wifiCfgHeapMinKb(), (int)hc.max_open_sockets);
+        wMark(WMK_HTTPD);
     } else {
         printf("[WiFi] httpd FAILED\n");
         s_httpd = NULL;
