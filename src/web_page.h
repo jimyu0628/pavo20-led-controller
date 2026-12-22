@@ -36,7 +36,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
   body{margin:0;background:var(--bg);color:var(--txt);
        font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
        padding:14px 14px 30px;max-width:560px;margin:0 auto;font-size:15px}
-  body.light{padding-bottom:112px}
+  body.light{padding-bottom:18px}
 
   /* 顶栏 */
   header{display:flex;align-items:center;gap:11px;padding:2px 2px 10px}
@@ -275,6 +275,10 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
         box-shadow:inset 0 0 0 1px rgba(0,0,0,.35);transition:transform .12s,box-shadow .12s,border-color .12s}
   .sw:active i{transform:scale(.93)}
   .sw.on i{border-color:#fff;transform:scale(1.04);box-shadow:0 0 0 3px rgba(255,255,255,.15)}
+  .sw i.swc{display:flex;align-items:center;justify-content:center;
+            background:conic-gradient(#ff3b30,#ffd60a,#22c55e,#22d3ee,#3b82f6,#e879f9,#ff3b30)}
+  .sw i.swc em{display:block;width:58%;height:58%;border-radius:50%;
+               border:2px solid rgba(0,0,0,.4);background:#000}
   .sw span{font-size:10.5px;color:var(--dim2);line-height:1}
   .sw.on span{color:var(--amber);font-weight:600}
 
@@ -384,27 +388,33 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
   .snote{font-size:11.5px;color:var(--dim2);line-height:1.8;padding:4px 4px 0}
   body.lock{overflow:hidden}
 
-  /* ================= 底部应用条（只在灯光页出现） ================= */
-  .applybar{display:none;position:fixed;left:0;right:0;bottom:0;z-index:12;max-width:560px;margin:0 auto;
-            background:rgba(13,13,16,.97);backdrop-filter:blur(12px);border-top:1px solid var(--line);
-            padding:9px 14px calc(9px + env(safe-area-inset-bottom));
-            align-items:center;gap:11px}
-  body.light .applybar{display:flex}
-  .abinfo{flex:1;min-width:0}
-  .abinfo .l1{font-size:12.5px;font-weight:600;color:var(--dim);white-space:nowrap;
-              overflow:hidden;text-overflow:ellipsis}
-  .abinfo .l1 b{color:var(--amber);font-variant-numeric:tabular-nums}
-  .abinfo .l2{font-size:10.5px;color:var(--dim2);margin-top:3px;white-space:nowrap;
-              overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
-  .apply{flex:0 0 auto;min-width:118px;min-height:46px;border-radius:12px;border:1px solid #3a3a44;
-         background:#22222a;color:#7d7d88;font-family:inherit;font-size:14.5px;font-weight:700;
-         letter-spacing:.5px;cursor:default;transition:background .15s,color .15s,box-shadow .15s,transform .1s}
-  .apply.hot{background:linear-gradient(180deg,#ffc06a,#f0a03c);border-color:#ffcf8a;color:#241503;
-             cursor:pointer;box-shadow:0 6px 18px rgba(255,180,84,.3)}
-  .apply.hot:active{transform:scale(.97)}
-  .apply.busy{background:#2b2b35;color:#c9c9d2;border-color:#3a3a44}
+  /* ================= 自选色圆形全彩盘弹窗（1.3.07） ================= */
+  .picker{display:none;position:fixed;inset:0;z-index:30;align-items:flex-end;justify-content:center}
+  .picker.show{display:flex}
+  .picker .pmask{position:absolute;inset:0;background:rgba(0,0,0,.65)}
+  .picker .pbox{position:relative;width:100%;max-width:560px;background:#16161c;
+                border:1px solid var(--line);border-bottom:0;border-radius:18px 18px 0 0;
+                padding:16px 16px calc(18px + env(safe-area-inset-bottom));
+                box-shadow:0 -12px 40px rgba(0,0,0,.5)}
+  .picker .phd{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+  .picker .phd b{font-size:15px;color:#f2f2f6}
+  .picker .phd span{font-size:12px;color:var(--amber);font-variant-numeric:tabular-nums}
+  .picker .pwheel{position:relative;width:min(72vw,272px);height:min(72vw,272px);
+                  margin:2px auto 14px;border-radius:50%;touch-action:none;cursor:crosshair;
+                  background:radial-gradient(circle,#fff 0%,rgba(255,255,255,0) 100%),
+                             conic-gradient(#ff0000 0deg,#ffff00 60deg,#00ff00 120deg,
+                                            #00ffff 180deg,#0000ff 240deg,#ff00ff 300deg,#ff0000 360deg)}
+  .picker .pcur{position:absolute;width:20px;height:20px;border-radius:50%;
+                border:2px solid #fff;outline:2px solid #111;transform:translate(-50%,-50%);
+                pointer-events:none}
+  .picker .pnow{display:flex;align-items:center;justify-content:center;gap:9px;
+                font-size:11.5px;color:var(--dim2);margin-bottom:4px}
+  .picker .pnow i{display:block;width:26px;height:26px;border-radius:7px;border:1px solid #3a3a44}
+  .picker .pclose{margin-top:12px;width:100%;min-height:44px;border-radius:10px;
+                  border:1px solid #3a3a44;background:#24242c;color:#e6e6ee;
+                  font-family:inherit;font-size:14px;font-weight:600;cursor:pointer}
 
-  #toast{position:fixed;left:50%;bottom:86px;transform:translateX(-50%) translateY(16px);
+  #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(16px);
          background:#f0f0f4;color:#111;font-size:12.5px;font-weight:600;padding:8px 15px;border-radius:20px;
          opacity:0;transition:.2s;pointer-events:none;white-space:nowrap;z-index:20}
   #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -480,11 +490,11 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
       <div class="tip"><span>·</span><span id="spdTip">常亮模式不用速度；呼吸、跑马、彩虹类才看得出差别。</span></div>
     </section>
 
-    <!-- 颜色（只点选） -->
+    <!-- 颜色（7 预设 + 自选色盘） -->
     <section class="panel" data-k="color">
       <div class="phead"><span class="pt">颜色</span><span class="pv" id="vColor">—</span></div>
       <div class="colors" id="colors"></div>
-      <div class="tip"><span>·</span><span>彩虹类模式自己循环变色，不受这里影响；选「关」等于关灯。</span></div>
+      <div class="tip"><span>·</span><span>彩虹类模式自己循环变色，不受这里影响；点「自选」弹出色盘挑任意颜色，<b>改完即刻生效</b>。要灭灯把亮度拖到 0。</span></div>
     </section>
 
     <!-- 灯带长度 -->
@@ -665,13 +675,15 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
   </div>
 </section>
 
-<!-- ===== 底部：待应用状态 + 应用按钮（仅灯光页） ===== -->
-<div class="applybar">
-  <div class="abinfo">
-    <div class="l1" id="abL1">读取中…</div>
-    <div class="l2" id="abL2">—</div>
+<!-- ===== 自选色圆形全彩盘（1.3.07：拖动即写进灯带，完成关闭弹窗） ===== -->
+<div class="picker" id="picker">
+  <div class="pmask" onclick="closePicker()"></div>
+  <div class="pbox">
+    <div class="phd"><b>自选颜色</b><span id="pickerHex">#000000</span></div>
+    <div class="pwheel" id="pWheel"><div class="pcur" id="pCur"></div></div>
+    <div class="pnow"><i id="pSwatch"></i><span>拖动圆盘即写进灯带 · 断电记忆</span></div>
+    <button class="pclose" type="button" onclick="closePicker()">完成</button>
   </div>
-  <button class="apply" id="applyBtn">应用</button>
 </div>
 
 <div id="toast"></div>
@@ -694,7 +706,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
           <li>再次接上电池上电 —— 这次<b>WiFi 热点和蓝牙广播一起打开</b>。</li>
           <li>灯带变成<b>蓝色慢闪</b>（30% 亮度，亮/灭各 0.8 秒），就是「无线已开、等你操作」。</li>
         </ol>
-        <p>做任意操作后蓝闪停止、恢复平时灯效：按板载按键、在网页点<b>「应用」</b>、上传固件、手机连上蓝牙，或拨动遥控的 LED 开关。5 秒窗口从<b>第一次上电那一刻</b>算起，超了就重做一遍。网页软重启、OTA 后的自动重启<b>不算</b>双击。</p>
+        <p>做任意操作后蓝闪停止、恢复平时灯效：按板载按键、在网页改一次灯光设置、上传固件、手机连上蓝牙，或拨动遥控的 LED 开关。5 秒窗口从<b>第一次上电那一刻</b>算起，超了就重做一遍。网页软重启、OTA 后的自动重启<b>不算</b>双击。</p>
         <hr>
         <p>连无线：手机 WiFi 列表找 <code>PavoLED-XX</code>（XX 是本机 MAC 末字节），密码 <code>12345678</code>；连上后自动弹控制台，没弹就用浏览器打开 <code>192.168.4.1</code>。</p>
         <p>华为 / 荣耀手机只在通知栏弹「已连接，需登录」，点它进页面；点不动就直接开浏览器。本热点<em>不联外网</em>，手机提示「此网络无法上网，是否切换」要选<b>保持连接</b>。</p>
@@ -708,10 +720,10 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
         <ul>
           <li><b>当前模式</b> —— 10 种，点一下就选中（还没写进灯带）。</li>
           <li><b>亮度 / 速度</b> —— 点方块直选档位，按住轨道左右拖是无级微调。亮度 0 等于关灯。</li>
-          <li><b>颜色</b> —— 只能点选，8 个颜色，戴手套也好按；最后一个「关」是灭灯。</li>
+          <li><b>颜色</b> —— 7 个常用色一点就换；最后一个「<b>自选</b>」弹出<b>圆形全彩盘</b>：角度选色相、离圆心远近选饱和度，明暗用上面的「亮度」，拖动即写进灯带、点「完成」收起（断电记忆）。要灭灯把「亮度」拖到 0。</li>
           <li><b>灯带长度</b> —— 轨道粗调，两边的 <b>&minus; / +</b> 一颗一颗精调，长按会连发。范围 1~<span class="cmax">64</span>。</li>
         </ul>
-        <p>改完点底部<b>「应用」</b>才真正写进灯带。改过没应用的格子右上角有<em>小圆点</em>，顶上「灯光」标签也会亮一个，切到别的页也看得见。此时预览条上写着「预演中」——灯带还是旧的。</p>
+        <p><b>改完立即生效，没有「应用」按钮</b>（1.3.06 起）：点模式、拖亮度/速度/长度、选颜色或色盘选色，灯带马上跟着变，断电也会记住。</p>
         <p>几种不能调的：常亮模式不用速度；彩虹类（07~09）自己循环变色，颜色设置对它们无效。</p>
         <p><b>模式 0（Betaflight）下，亮度 / 速度 / 颜色三格会自动收起来</b>：这三项固件在模式 0 里完全不读，颜色和动画都由飞控的 LED 设置决定，滑了也不会变。要用本地灯效才把它们放出来（切回模式 1~9 即恢复）。「灯带长度」仍然有效——它决定飞控多少颗映射到本板多少颗（1:1 / 1:2 / 1:4）。</p>
         <p>末尾有几颗不亮不是坏了：灯带实际颗数比设置的多，多出来的不点亮而已，把「灯带长度」调大即可。</p>
@@ -784,7 +796,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
     <details class="sec">
       <summary><span class="sn">6</span>热点为什么会自动关闭</summary>
       <div class="sc">
-        <p>临时会话从<em>最后一次操作</em>算起，<b>15 分钟</b>没人在用，WiFi 和蓝牙就一起关掉，灯带恢复平时灯效继续工作。点「应用」、上传固件、按键、连蓝牙、拨遥控 LED 开关都会重新计时；只是开着网页不点「应用」不算操作。</p>
+        <p>临时会话从<em>最后一次操作</em>算起，<b>15 分钟</b>没人在用，WiFi 和蓝牙就一起关掉，灯带恢复平时灯效继续工作。在网页调灯光、上传固件、按键、连蓝牙、拨遥控 LED 开关都会重新计时；只是开着网页不操作不算。</p>
         <p><b>手机只要还连着这个热点就一直算在用，永远不会自动关</b>；把手机 WiFi 断开、又不点页面，倒计时才开始走。「连接」页有剩余秒数，能看着它归零。</p>
         <p>关掉后不能再从网页打开。要再用无线，重做「5 秒内断电再上电两次」的双击动作即可。这也是为什么无线默认关着——飞行时它根本不会启动。</p>
       </div>
@@ -794,10 +806,10 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
       <summary><span class="sn">7</span>遇到问题</summary>
       <div class="sc">
         <p><b>找不到热点 / 连不上蓝牙</b> —— 无线默认关着，先做「5 秒内断电再上电两次」，成功时灯带蓝色慢闪。</p>
-        <p><b>灯带在蓝色慢闪</b> —— 无线已开、还没检测到任何操作。按一下按键或在网页点「应用」就恢复正常灯效。</p>
+        <p><b>灯带在蓝色慢闪</b> —— 无线已开、还没检测到任何操作。按一下按键或在网页改一次灯光设置就恢复正常灯效。</p>
         <p><b>网页打不开</b> —— 先确认手机还连着这个热点；再确认没有 15 分钟没人在用被自动关掉；必要时重做双击上电。</p>
         <p><b>蓝牙连上了、App 读不到参数</b> —— 按顺序查：① <b>GPIO6/GPIO7 两根串口线接了没、是不是接反</b>（板子 TX 要接飞控 RX）；② 飞控 <b>Ports</b> 里那一路 UART 的 <b>MSP</b> 有没有开、波特率是不是 <b>115200</b>；③ 这个 UART 别被接收机占着。只接了 LED 线时能连上但读不到参数，属正常。</p>
-        <p><b>灯带完全不亮</b> —— 亮度是不是拖到 0 了、颜色是不是选了「关」；再看飞控里有没有打开 <code>LED_STRIP</code> 功能。</p>
+        <p><b>灯带完全不亮</b> —— 亮度是不是拖到 0 了、自选色是不是选了纯黑；再看飞控里有没有打开 <code>LED_STRIP</code> 功能。</p>
         <p><b>只有前几颗亮</b> —— 「灯带长度」设小了，调大。</p>
         <p><b>飞行器不动但灯带在跑</b> —— 正常，灯带逻辑独立于飞控状态。</p>
         <p><b>Betaflight 模式颜色不对</b> —— 设成红显示成绿、设成蓝显示成红，就是灯色字节顺序跟飞控不一致：到「连接」页，点一下<b>灯色字节顺序</b>那个小药丸，换一个再看，换到红的就是红的为止（会自动记住，不用重启）。</p>
@@ -815,7 +827,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
 /* ================= 固件侧的常量与状态 ================= */
 var MODES = ["Betaflight","常亮","呼吸","跑马","双边跑马","导向","爆闪","彩虹呼吸","彩虹渐变","双边彩虹"];
 
-/* 顺序必须与 effects.cpp 的 COLORS[] 一致：白红黄蓝绿青品红、关闭 */
+/* 顺序必须与 effects.cpp 的 COLORS[] 一致：白红黄蓝绿青品红、自选色（1.3.06 起第 8 格是色盘） */
 var COLORS = [
   {n:"白",   h:-1,  s:0,   css:"#ffffff"},
   {n:"红",   h:0,   s:100, css:"#ff3b30"},
@@ -824,7 +836,7 @@ var COLORS = [
   {n:"绿",   h:120, s:100, css:"#22c55e"},
   {n:"青",   h:180, s:100, css:"#22d3ee"},
   {n:"品红", h:300, s:100, css:"#e879f9"},
-  {n:"关",   h:-1,  s:0,   css:"#0b0b0d"}
+  {n:"自选", h:-1,  s:0,   css:"#0b0b0d", custom:true}
 ];
 
 /* 灯带缓冲上限的默认值（须与 config.h 的 STRIP_MAX_LEDS 一致）。
@@ -832,8 +844,9 @@ var COLORS = [
 var COUNT_MAX = 128;
 
 /* base = 灯带上正在跑的那套；st = 界面里正在改的那套 */
-var base = {mode:1, color:0, spd:55, bright:50, count:55};
-var st   = {mode:1, color:0, spd:55, bright:50, count:55, ford:3, fordn:"RBG", txp:5, dimw:1};
+var base = {mode:1, color:0, spd:55, bright:50, count:55, cr:0, cg:0, cb:0};
+var st   = {mode:1, color:0, spd:55, bright:50, count:55, cr:0, cg:0, cb:0,
+            customDirty:false, ford:3, fordn:"RBG", txp:5, dimw:1};
 var dev  = null;      // 最近一次 /api/state 的原始 JSON
 var MAXC = COUNT_MAX;
 /* 1.1.09：模式 0 帧快照（frgb = 已映射的 RGB，用于预览条） */
@@ -851,6 +864,19 @@ var TABS = [
 function $(id){ return document.getElementById(id); }
 var INIT_HASH = (location.hash || "").replace("#","");
 function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
+function p2hex(v){ var h = clamp(v|0,0,255).toString(16); return h.length < 2 ? "0" + h : h; }
+function rgbHex(){ return "#" + p2hex(st.cr) + p2hex(st.cg) + p2hex(st.cb); }
+function rgb2hsv(r,g,b){
+  r/=255; g/=255; b/=255;
+  var mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn, h=0;
+  if(d>0){
+    if(mx===r) h=((g-b)/d)%6;
+    else if(mx===g) h=(b-r)/d+2;
+    else h=(r-g)/d+4;
+    h=(h*60+360)%360;
+  }
+  return [h, mx>0 ? d/mx*100 : 0, mx];
+}
 function spdLabel(v){
   if(v < 20) return "很慢";
   if(v < 40) return "慢";
@@ -866,7 +892,7 @@ function tabVal(k){
   if(k === "mode")   return MODES[st.mode] || "—";
   if(k === "bright") return st.bright + "%";
   if(k === "spd")    return isFlash() ? (gapMs(st.spd) + "ms") : (st.spd + "");
-  if(k === "color")  return COLORS[st.color] ? COLORS[st.color].n : "—";
+  if(k === "color")  return (st.color === 7) ? "自选色" : (COLORS[st.color] ? COLORS[st.color].n : "—");
   return st.count + "";
 }
 function isDirty(k){
@@ -879,9 +905,10 @@ function tabHidden(k){ return st.mode === 0 && MODE0_HIDE[k] === 1; }
 function dirtyList(){
   var out = [];
   for(var i=0;i<TABS.length;i++){
-    if(tabHidden(TABS[i].k)) continue;     // 藏起来的格子不参与「有改动」提示
+    if(tabHidden(TABS[i].k)) continue;     // 藏起来的格子不参与改动检测
     if(isDirty(TABS[i].k)) out.push(TABS[i]);
   }
+  if(st.customDirty) out.push({k:"color", n:"自选色"});
   return out;
 }
 function shake(ms){ if(navigator.vibrate){ try{ navigator.vibrate(ms); }catch(e){} } }
@@ -1032,7 +1059,7 @@ function makeRail(cfg){
   return box;
 }
 
-/* ================= 颜色（只点选） ================= */
+/* ================= 颜色（7 预设 + 自选色盘） ================= */
 function buildColors(){
   var box = $("colors");
   box.innerHTML = "";
@@ -1040,11 +1067,22 @@ function buildColors(){
     (function(c, idx){
       var b = document.createElement("button");
       b.className = "sw";
-      b.innerHTML = '<i style="background:' + c.css + '"></i><span>' + c.n + '</span>';
+      b.type = "button";
+      b.innerHTML = c.custom
+          ? '<i class="swc"><em></em></i><span>' + c.n + '</span>'
+          : '<i style="background:' + c.css + '"></i><span>' + c.n + '</span>';
       b.onclick = function(){
-        st.color = idx;
-        shake(6);
-        syncAll();
+        if(c.custom){
+          /* 打开色盘本身不算「改颜色」—— 等用户在盘里选到颜色才立即提交，
+             免得从别的预设色点进来时先按旧自选色（可能全黑）闪一下 */
+          pickerPrevColor = st.color;
+          pickedInSession = false;
+          openPicker();
+        }else{
+          st.color = idx;
+          shake(6);
+          syncAll();
+        }
       };
       box.appendChild(b);
     })(COLORS[i], i);
@@ -1054,6 +1092,76 @@ function renderColors(){
   var box = $("colors");
   for(var i=0;i<box.children.length;i++){
     box.children[i].classList.toggle("on", i === st.color);
+    if(COLORS[i] && COLORS[i].custom){
+      var em = box.children[i].querySelector("em");
+      if(em) em.style.backgroundColor = rgbHex();
+    }
+  }
+}
+
+/* 1.3.07：圆形全彩 HSV 色盘 —— 角度=色相、半径=饱和度，V 固定 100%（明暗用外面的亮度面板）。
+   拖动即写进灯带，点「完成」收起弹窗。 */
+var pickerPrevColor = 0, pickedInSession = false, pickH = 0, pickS = 0, pickDrag = false;
+function rgbHexOf(rgb){ return "#" + p2hex(rgb[0]) + p2hex(rgb[1]) + p2hex(rgb[2]); }
+function hsvToRgb(h, s, v){
+  h = ((h % 360) + 360) % 360; s /= 100; v /= 100;
+  var c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c, r=0, g=0, b=0;
+  if(h < 60){r=c;g=x} else if(h < 120){r=x;g=c} else if(h < 180){g=c;b=x}
+  else if(h < 240){g=x;b=c} else if(h < 300){r=x;b=c} else {r=c;b=x}
+  return [Math.round((r+m)*255), Math.round((g+m)*255), Math.round((b+m)*255)];
+}
+function drawWheelCursor(){
+  var a = (pickH - 90) * Math.PI / 180, rad = (pickS / 100) * 50;
+  $("pCur").style.left = (50 + rad * Math.cos(a)) + "%";
+  $("pCur").style.top  = (50 + rad * Math.sin(a)) + "%";
+}
+function pickHsv(h, s){
+  pickH = Math.round(((h % 360) + 360) % 360);
+  pickS = clamp(Math.round(s), 0, 100);
+  var rgb = hsvToRgb(pickH, pickS, 100), hex = rgbHexOf(rgb);
+  drawWheelCursor();
+  $("pickerHex").textContent = hex;
+  $("pSwatch").style.background = hex;
+  if(st.color === 7 && st.cr === rgb[0] && st.cg === rgb[1] && st.cb === rgb[2]) return;
+  st.cr = rgb[0]; st.cg = rgb[1]; st.cb = rgb[2];
+  st.color = 7;
+  st.customDirty = true;
+  pickedInSession = true;
+  shake(5);
+  syncAll();
+}
+function wheelPick(e){
+  var b = $("pWheel").getBoundingClientRect();
+  var dx = e.clientX - (b.left + b.width/2), dy = e.clientY - (b.top + b.height/2);
+  var s = Math.min(100, Math.sqrt(dx*dx+dy*dy) / (b.width/2) * 100);
+  pickHsv(Math.atan2(dy, dx) * 180 / Math.PI + 90, s);
+}
+function buildPicker(){
+  var el = $("pWheel");
+  el.addEventListener("pointerdown", function(e){
+    pickDrag = true;
+    if(el.setPointerCapture) el.setPointerCapture(e.pointerId);
+    wheelPick(e);
+  });
+  el.addEventListener("pointermove", function(e){ if(pickDrag) wheelPick(e); });
+  el.addEventListener("pointerup", function(){ pickDrag = false; });
+  el.addEventListener("pointercancel", function(){ pickDrag = false; });
+}
+function openPicker(){
+  var hs = rgb2hsv(st.cr, st.cg, st.cb);
+  pickH = Math.round(hs[0]) % 360; pickS = Math.round(hs[1]);
+  drawWheelCursor();
+  $("pickerHex").textContent = rgbHex();
+  $("pSwatch").style.background = rgbHex();
+  $("picker").classList.add("show");
+  document.body.classList.add("lock");
+}
+function closePicker(){
+  $("picker").classList.remove("show");
+  document.body.classList.remove("lock");
+  if(!pickedInSession && st.color !== pickerPrevColor){
+    st.color = pickerPrevColor;
+    syncAll();
   }
 }
 
@@ -1148,13 +1256,12 @@ function renderChips(){
   }
 }
 
-/* ================= 统一刷新 ================= */
-var dirtyCache = [];
+/* ================= 统一刷新（1.3.06：有改动即自动提交，无需「应用」） ================= */
+var saving = false;
 function syncAll(){
   var i, t;
 
   applyModePanels();          // 1.2.02：先按模式收起/放出参数格，再算改动与刷新
-  dirtyCache = dirtyList();
   for(i=0;i<TABS.length;i++){
     t = TABS[i];
     var el = tabEls[t.k];
@@ -1164,17 +1271,14 @@ function syncAll(){
     tvEl.textContent = tvTxt;
     tvEl.classList.toggle("sm", tvTxt.length > 4);   // 「Betaflight」这种长名字缩字号
     el.classList.toggle("on", t.k === curTab);
-    el.classList.toggle("dirty", isDirty(t.k));
   }
-  featureBtns[0].classList.toggle("dirty", dirtyCache.length > 0);
 
   $("pvMode").textContent = MODES[st.mode] || "—";
   // 1.2.02：模式 0 的亮度/速度/颜色三项已从界面收起（固件不读），描述里只留颗数
   $("pvDesc").innerHTML = st.mode === 0
       ? "<b>飞控灯效上屏</b> · 亮度/速度/颜色由 BF 决定 · " + (fcRgb.length ? fcRgb.length + " 颗" : "等待飞控帧")
-      : (dirtyCache.length ? "<b>预演中</b> · " : "") +
-        "亮度 " + st.bright + "% · " + (isFlash() ? "间隔 " + gapMs(st.spd) + "ms" : "速度 " + st.spd) +
-        " · " + st.count + " 颗 · " + (COLORS[st.color] ? COLORS[st.color].n : "—");
+      : "亮度 " + st.bright + "% · " + (isFlash() ? "间隔 " + gapMs(st.spd) + "ms" : "速度 " + st.spd) +
+        " · " + st.count + " 颗 · " + ((st.color === 7) ? ("自选 " + rgbHex()) : (COLORS[st.color] ? COLORS[st.color].n : "—"));
 
   $("vMode").textContent   = MODES[st.mode] || "—";
   $("vBright").textContent = st.bright + "%";
@@ -1192,7 +1296,7 @@ function syncAll(){
     var labs = isFlash() ? ["短","中","长"] : ["慢","中","快"];
     for(i=0;i<3;i++) spdBtns[i].textContent = labs[i];
   }
-  $("vColor").textContent  = COLORS[st.color] ? COLORS[st.color].n : "—";
+  $("vColor").textContent  = (st.color === 7) ? ("自选 " + rgbHex()) : (COLORS[st.color] ? COLORS[st.color].n : "—");
   $("vCount").textContent  = st.count + " 颗";
 
   var dc = $("dCount");
@@ -1209,40 +1313,22 @@ function syncAll(){
   $("cntMinus").classList.toggle("off", st.count <= 1);
   $("cntPlus").classList.toggle("off", st.count >= MAXC);
 
-  var btn = $("applyBtn");
-  if(!applying){
-    if(dirtyCache.length){
-      var msg = '待应用 <b>' + dirtyCache.length + '</b> 项改动';
-      if(dirtyCache.length <= 2){
-        var names = [];
-        for(i=0;i<dirtyCache.length;i++) names.push(dirtyCache[i].n);
-        msg = '待应用 <b>' + dirtyCache.length + '</b> 项：' + names.join("、");
-      }
-      $("abL1").innerHTML = msg;
-      btn.textContent = "应用";
-      btn.className = "apply hot";
-    }else{
-      $("abL1").textContent = "灯带已是最新";
-      btn.textContent = "应用";
-      btn.className = "apply";
-    }
-  }
+  /* 1.3.06：取消「应用」按钮 —— 参数一变就自动 POST，立刻写进灯带。
+     有请求在途时先不重发，等回读回来发现还有差值会自动补发下一轮。 */
+  if(!saving && dirtyList().length > 0) commit();
 }
 
-/* ================= 应用：一次 POST 全量提交 ================= */
-var applying = false;
-function doApply(){
-  if(applying || !dirtyCache.length) return;
-  applying = true;
-  var btn = $("applyBtn");
-  btn.className = "apply busy";
-  btn.textContent = "写入中…";
-  $("abL1").textContent = "正在写入灯带…";
-  shake([10,40,10]);
-
+/* ================= 即时提交：一次 POST 全量提交 ================= */
+function commit(){
+  if(saving) return;
+  saving = true;
+  var sentCustom = st.customDirty;
+  var sentCr = st.cr, sentCg = st.cg, sentCb = st.cb;
   var body = "mode="   + st.mode   + "&color=" + st.color +
              "&spd="   + st.spd    + "&bright=" + st.bright +
              "&count=" + st.count;
+  if(sentCustom) body += "&cr=" + sentCr + "&cg=" + sentCg + "&cb=" + sentCb;
+  shake(6);
   var req = new XMLHttpRequest();
   req.open("POST", "/api/set", true);
   req.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
@@ -1250,19 +1336,18 @@ function doApply(){
   req.onload = function(){
     var j = null;
     try{ j = JSON.parse(req.responseText); }catch(e){}
+    saving = false;
     if(j && typeof j.mode === "number"){
+      if(sentCustom && st.cr === sentCr && st.cg === sentCg && st.cb === sentCb) st.customDirty = false;
       absorb(j);                 // 以设备回读的值为准（含边界钳制后的结果）
-      applying = false;
       syncAll();
-      toast("已写入灯带");
     }else{
-      applying = false;
       syncAll();
       toast("设备没回话，稍后再试");
     }
   };
   req.onerror = req.ontimeout = function(){
-    applying = false;
+    saving = false;
     syncAll();
     toast("上传失败：确认手机还连着本热点");
   };
@@ -1595,22 +1680,26 @@ var STAGE = {1:"启动初始化",2:"主循环空闲",3:"灯效渲染",4:"飞控�
 var upTick = 0;
 
 function absorb(j){
-  /* 关键顺序：先记住「改之前有没有未应用改动」，再覆盖 base。
-     反过来的话刚进页面时 st(默认值) 会跟新的 base 一比就"脏了"，
-     界面永远停在默认值、不跟设备走 —— 这个 bug 实测踩过一次。 */
-  var wasDirty = dirtyList().length > 0;
+  /* 1.3.06：改完立即提交，没有「待应用」状态。
+     请求在途(saving)时保留界面正在改的值，避免旧回读把拖动中的数值打回去。 */
   dev = j;
   if(typeof j.maxc === "number" && j.maxc > 0){
     MAXC = j.maxc;
     ensureCountRail();   // 上限与本地默认值不同时重建「灯带长度」轨道
   }
-  base = {mode:j.mode, color:j.color, spd:j.spd, bright:j.bright, count:j.count};
-  /* 没有待应用改动时，界面跟着设备走；有改动就保留用户正在改的值 */
-  if(!wasDirty){
+  var jr = (typeof j.cr === "number") ? j.cr : 0;
+  var jg = (typeof j.cg === "number") ? j.cg : 0;
+  var jb = (typeof j.cb === "number") ? j.cb : 0;
+  base = {mode:j.mode, color:j.color, spd:j.spd, bright:j.bright, count:j.count,
+          cr:jr, cg:jg, cb:jb};
+  if(!saving){
+    var holdCustom = st.customDirty, hcr = st.cr, hcg = st.cg, hcb = st.cb;
     st = {mode:base.mode, color:base.color, spd:base.spd, bright:base.bright,
-          count:base.count, ford:st.ford, fordn:st.fordn};
+          count:base.count, cr:jr, cg:jg, cb:jb,
+          customDirty:holdCustom, ford:st.ford, fordn:st.fordn};
+    if(holdCustom){ st.cr = hcr; st.cg = hcg; st.cb = hcb; }
   }
-  /* 灯色顺序不属于「待应用」的 5 项，单独跟设备同步 */
+  /* 灯色顺序不属于灯光 5 项，单独跟设备同步 */
   if(typeof j.ford === "number"){
     st.ford  = j.ford;
     st.fordn = j.fordn || "";
@@ -1699,12 +1788,10 @@ function renderDev(j){
     $("cIdle").textContent = "不会关闭";
     $("cIdle").className = "v ok";
     $("idlebar").style.width = "100%";
-    $("abL2").textContent = "本机在线，不会自动关闭";
   }else{
     $("cIdle").textContent = "00:" + (idle<10?"0":"") + idle;
     $("cIdle").className = "v amber";
     $("idlebar").style.width = (idle/60*100).toFixed(0) + "%";
-    $("abL2").textContent = "无线空闲 00:" + (idle<10?"0":"") + idle + " 后自动关闭";
   }
 
   /* 设备页 */
@@ -1942,6 +2029,9 @@ function px(i, n, t){
   var d    = Math.max(1, n - 1);
   var c    = COLORS[st.color] || COLORS[0];
   var h = c.h, s = c.s, v = 1;
+  if(st.color === 7){         // 1.3.08：自选色走 RGB 直出，v 从 1 起（RGB 自身已含明度，避免双重压暗）
+    h = 0; s = 0; v = 1;
+  }
 
   switch(st.mode){
     case 0: {
@@ -1994,7 +2084,6 @@ function px(i, n, t){
   }
 
   v *= st.bright / 100;
-  if(st.color === 7) v = 0;          // 颜色「关」= 全灭
   if(st.mode >= 7) s = 100;
   return [h, s, v];
 }
@@ -2045,6 +2134,10 @@ function drawStrip(t){
         // 1.1.09：真实帧直接按 rgb 画，**不乘本板亮度** —— 固件透明转发也不做亮度，
         // 两边同口径才能对照；乘了会让预览比实物暗，反而看不出色序问题。
         col = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
+      }else if(st.color === 7){
+        // 1.3.08：自选色直接按 RGB × 效果包络 × 亮度画，与固件 activeColor() 同口径
+        var b = Math.min(1, v);
+        col = "rgb(" + Math.round(st.cr * b) + "," + Math.round(st.cg * b) + "," + Math.round(st.cb * b) + ")";
       }else{
         var l = 13 + 47 * Math.min(1, v);
         col = "hsl(" + c[0].toFixed(0) + "," + c[1].toFixed(0) + "%," + l.toFixed(1) + "%)";
@@ -2289,6 +2382,7 @@ $("otaGo").addEventListener("click", function(){
 buildTabs();
 buildModes();
 buildColors();
+buildPicker();
 buildChips();
 
 makeRail({
@@ -2340,7 +2434,7 @@ ensureCountRail();
 
 holdBtn($("cntMinus"), function(){ stepCount(-1); });
 holdBtn($("cntPlus"),  function(){ stepCount(+1); });
-$("applyBtn").addEventListener("click", doApply);
+/* 1.3.06：不再有「应用」按钮，所有改动经 syncAll() 自动即时提交 */
 $("fcOrder").addEventListener("click", cycleFcOrder);   // v32.23：灯色顺序点一下换一个
 
 selectTab("mode");

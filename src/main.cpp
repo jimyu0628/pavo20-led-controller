@@ -201,7 +201,11 @@ static bool checkDoubleBoot() {
 }
 // ---------- 运行状态 ----------
 static int s_mode = DEFAULT_MODE; // 0=Betaflight, 1~9=灯效；开机固定本地灯效
-static int s_colorIdx = 0;    // 0~7（断电记忆）
+static int s_colorIdx = 0;    // 0~6=预设色，7=自选色（断电记忆）
+// 1.3.06：自选色 RGB（color=7 时使用）。默认全黑 —— 兼容旧固件 color=7「关」的语义；
+// 一旦在网页色盘里选过颜色，就记住该颜色，断电不丢。
+static RGB s_customRgb(0, 0, 0);
+static const RGB& activeColor() { return s_colorIdx == 7 ? s_customRgb : COLORS[s_colorIdx]; }
 // v32.21：速度、亮度从「档位索引」改成「无级百分比」——网页要能拖动到任意值。
 // 按键手势仍按固定档循环（下表），只是它改的是同一个百分比变量，两套入口不打架。
 static int s_speedPct  = 55;  // 1~100，越大越快（断电记忆）
@@ -443,6 +447,8 @@ static void loadPrefs() {
         s_brightPct = BRIGHT_STEPS[(oi < BRIGHT_COUNT) ? oi : 2];
     }
     s_calibCount = nvsGetU16("calib", STRIP_DEFAULT_LEDS);
+    // 1.3.06：自选色 RGB（老固件无这三个键 → 默认黑，等同于旧版「关」）
+    s_customRgb = RGB(nvsGetU8("cr", 0), nvsGetU8("cg", 0), nvsGetU8("cb", 0));
     s_fcOrder    = nvsGetU8("ford", 0);   // 1.1.14：默认改回 GRB（WS2812 线上本来就是 GRB；
                                           //   RMT 硬件解码出来的是线上原序，按 GRB 映射才与实物同色）
     if (s_fcOrder < 0 || s_fcOrder > 5) s_fcOrder = 0;
@@ -475,6 +481,9 @@ static void savePrefs() {
     nvsPutU8("spct", (uint8_t)s_speedPct);
     nvsPutU8("bpct", (uint8_t)s_brightPct);
     nvsPutU16("calib", (uint16_t)s_calibCount);
+    nvsPutU8("cr", s_customRgb.r);        // 1.3.06：自选色 RGB
+    nvsPutU8("cg", s_customRgb.g);
+    nvsPutU8("cb", s_customRgb.b);
     nvsPutU8("ford", (uint8_t)s_fcOrder);
     nvsPutU8("bleen", (uint8_t)s_bleAdv);
     nvsPutU8("fcctl", (uint8_t)s_fcCtl);
@@ -719,6 +728,7 @@ void webNoteUserOp() {
 // 状态读取
 int webGetMode()   { return s_mode; }
 int webGetColor()  { return s_colorIdx; }
+uint32_t webGetCustomRgb() { return ((uint32_t)s_customRgb.r << 16) | ((uint32_t)s_customRgb.g << 8) | s_customRgb.b; }
 int webGetSpeed()  { return s_speedPct; }   // v32.21：1~100（原来是 0/1/2 档位）
 int webGetBright() { return s_brightPct; }  // v32.21：0~100（原来是 0~3 档位）
 int webGetCalib()  { return s_calibCount; }
@@ -889,6 +899,18 @@ const char* webStageName(int st) { return stageName((uint32_t)st); }
 // 状态写入（HTTP handler task 调用；int 赋值原子，无需锁）
 void webSetMode(int v)   { if (v >= 0 && v < MODE_COUNT)  { s_mode = v; s_fxPhase = 0; savePrefs(); } }
 void webSetColor(int v)  { if (v >= 0 && v < COLOR_COUNT) { s_colorIdx = v; savePrefs(); } }
+// 1.3.06：色盘选色。写入自选 RGB 并自动切到 color=7；三个通道各自钳到 0~255。
+void webSetCustomColor(int r, int g, int b) {
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
+    s_customRgb = RGB((uint8_t)r, (uint8_t)g, (uint8_t)b);
+    s_colorIdx = 7;
+    savePrefs();
+}
 void webSetSpeed(int v)  { if (v >= 1 && v <= 100) { s_speedPct = v; savePrefs(); } }
 void webSetBright(int v) { if (v >= 0 && v <= 100) { s_brightPct = v; savePrefs(); } }
 // v32.23：飞控字节顺序。改完立刻生效，下一帧飞控数据就按新顺序还原。
@@ -950,7 +972,7 @@ void webApplyNow() {
         refreshStrip();
     } else {
         s_fxDimmed = false;
-        renderEffect(s_strip, s_stripLen, s_mode, COLORS[s_colorIdx], s_fxPhase, fxPeriodMs());
+        renderEffect(s_strip, s_stripLen, s_mode, activeColor(), s_fxPhase, fxPeriodMs());
         applyBrightness(s_strip, s_stripLen, brightScale());
         refreshStrip();
     }
@@ -1481,7 +1503,7 @@ extern "C" void app_main(void) {
                 //   （不是 fxIntervalMs）：主循环偶尔卡顿时动画不会跟着变慢。
                 s_fxPhase = (int)(((int64_t)s_fxPhase +
                                    (int64_t)fxElapsed * 1000 / fxPeriodMs()) % 1000);
-                renderEffect(s_strip, s_stripLen, s_mode, COLORS[s_colorIdx], s_fxPhase, fxPeriodMs());
+                renderEffect(s_strip, s_stripLen, s_mode, activeColor(), s_fxPhase, fxPeriodMs());
                 applyBrightness(s_strip, s_stripLen, brightScale());
                 refreshStrip();
             }

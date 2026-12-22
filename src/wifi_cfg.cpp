@@ -301,7 +301,8 @@ static void sendState(httpd_req_t* req) {
              // 1.2.01：掉线取证 —— txp 当前发射功率(dBm) / heap 当前空闲(KB) /
              //   hmin 开机以来最低(KB) / hcn 手机连上那一刻(KB) / staN 连上来几次 /
              //   wmk 上次重启前无线最后完成的动作（"手机已连接@37s"）
-             "\"txp\":%d,\"dimw\":%d,\"heap\":%d,\"hmin\":%d,\"hcn\":%d,\"staN\":%d,\"wmk\":\"%s\"}",
+             "\"txp\":%d,\"dimw\":%d,\"heap\":%d,\"hmin\":%d,\"hcn\":%d,\"staN\":%d,\"wmk\":\"%s\","
+             "\"cr\":%u,\"cg\":%u,\"cb\":%u}",
              webGetMode(), webGetColor(), webGetSpeed(), webGetBright(),
              webGetCalib(), STRIP_MAX_LEDS,
              webIsCalibrating() ? 1 : 0,
@@ -340,7 +341,10 @@ static void sendState(httpd_req_t* req) {
              frgb, fraw, edge, fone,
              (unsigned)g_rxDone, (unsigned)g_rxSeen, webGetRxAct(), fcRxErr(),
              webGetTxPwr(), webGetDim(), wifiCfgHeapNowKb(), wifiCfgHeapMinKb(),
-             wifiCfgHeapAtConnKb(), wifiCfgStaConnN(), wifiCfgLastMark());
+             wifiCfgHeapAtConnKb(), wifiCfgStaConnN(), wifiCfgLastMark(),
+             (unsigned)((webGetCustomRgb() >> 16) & 255),
+             (unsigned)((webGetCustomRgb() >> 8) & 255),
+             (unsigned)(webGetCustomRgb() & 255));
     httpd_resp_set_hdr(req, "Content-Type", "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_sendstr(req, buf);
@@ -390,6 +394,16 @@ static esp_err_t handler_set(httpd_req_t* req) {
         if (httpd_query_key_value(q, "ramp",   v, sizeof(v)) == ESP_OK) webSetRamp(atoi(v));       // v32.39
         if (httpd_query_key_value(q, "txp",    v, sizeof(v)) == ESP_OK) webSetTxPwr(atoi(v));      // 1.2.01
         if (httpd_query_key_value(q, "dimw",   v, sizeof(v)) == ESP_OK) webSetDim(atoi(v));       // 1.3.02
+        // 1.3.06：色盘自选色（cr/cg/cb 任一出现即整组写入并自动切到 color=7）
+        {
+            uint32_t cur = webGetCustomRgb();
+            int cr = (int)((cur >> 16) & 255), cg = (int)((cur >> 8) & 255), cb = (int)(cur & 255);
+            bool hasC = false;
+            if (httpd_query_key_value(q, "cr", v, sizeof(v)) == ESP_OK) { cr = atoi(v); hasC = true; }
+            if (httpd_query_key_value(q, "cg", v, sizeof(v)) == ESP_OK) { cg = atoi(v); hasC = true; }
+            if (httpd_query_key_value(q, "cb", v, sizeof(v)) == ESP_OK) { cb = atoi(v); hasC = true; }
+            if (hasC) webSetCustomColor(cr, cg, cb);
+        }
     }
     if (q[0]) webNoteUserOp(); // 1.1.01：真有参数变更才算用户操作；页面每秒轮询 /api/state 不算
     webApplyNow(); // 立即生效（灭灯/渲染）

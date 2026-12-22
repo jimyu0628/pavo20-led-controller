@@ -64,6 +64,8 @@ void webSetDim(int v);
 void webNoteUserOp(); // 1.1.01：网页有实质操作 → 退出蓝闪提醒 + 会话续期
 int  webGetMode();
 int  webGetColor();
+uint32_t webGetCustomRgb();          // 1.3.06：自选色 0xRRGGBB
+void webSetCustomColor(int r, int g, int b); // 1.3.06：设自选色并切到 color=7
 int  webGetSpeed();   // v32.21：1~100（原来是 0/1/2 档位）
 int  webGetBright();  // v32.21：0~100（原来是 0~3 档位）
 int  webGetCalib();

@@ -68,6 +68,7 @@ python -m platformio run -d D:/MyProg/Pavo20-LED
 ```
 
 产物在 `.pio/build/esp32-c3/`：`firmware.bin`（OTA 用）、`bootloader.bin`、`partitions.bin`、`ota_data_initial.bin`。
+构建前会自动运行 `scripts/apply_rmt_patch.py`，给 ESP-IDF 5.3.1 的 RMT RX 驱动打上官方 5.3.4 崩溃补丁（本地与 GitHub Actions 共用、幂等；diff 原件在 `patches/`，详见开发手册 §5.2.1）。
 `merged.bin` 由这四段按 `0x0 / 0x8000 / 0x9000 / 0x10000` 合成，命令与「本机缺 pyserial 时的纯 Python 兜底」见开发手册 **§5.3**。版本号唯一来源是 `src/ota.cpp` 的 `OTA_VER`，改功能必须同步升号并追加开发手册 §8 日志。
 
 ---
