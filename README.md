@@ -2,9 +2,9 @@
 
 一块用 **ESP32-C3 SuperMini** 做的穿越机 WS2812 灯带控制板：接上飞控就跟着 Betaflight 的灯效跑、也能被遥控开关一键关灯；不接飞控就是一块独立的灯带控制器。
 
-> **当前版本 1.3.04（2026-12-06）** ｜ 硬件：ESP32-C3 SuperMini + WS2812B 灯带 ｜ 固件：ESP-IDF 原生（不是 WLED、不是 Arduino）
+> **当前版本 1.3.08（2026-12-23）** ｜ 硬件：ESP32-C3 SuperMini + WS2812B 灯带 ｜ 固件：ESP-IDF 原生（不是 WLED、不是 Arduino）
 >
-> 完整说明在 **[`docs/安装使用说明.md`](docs/安装使用说明.md)**（用户手册）与 **[`docs/开发说明手册.md`](docs/开发说明手册.md)**（开发/排障）。本页只做速查。
+> 完整说明在 **[`docs/安装使用说明.md`](docs/安装使用说明.md)**（用户手册）、**[`docs/开发说明手册.md`](docs/开发说明手册.md)**（开发/排障）与 **[`CHANGELOG.md`](CHANGELOG.md)**（从 1.0.01 起的版本更新日志，每版同步维护）。本页只做速查。
 
 ---
 
@@ -16,7 +16,7 @@
 | 接飞控 | 所有模式的亮灭都受遥控 **LEDLOW** 控制；拨两个来回接管，**掉电不记忆**（每次上电重新拨，防误关灯） |
 | 不接飞控 | 独立工作，模式 1~9 本地跑；模式 0 全黑 + 最后一颗每 2 秒暗蓝心跳（「在等飞控」，不是坏了） |
 | 单键操作 | 板载 BOOT 键：单击换模式、双击换色、三击换速、长按 0.8s 换亮度、长按 3s 标定灯数 |
-| 网页控制 | 手机连热点调亮度/速度/颜色/灯带长度，改完点「应用」 |
+| 网页控制 | 手机连热点调亮度/速度/颜色/灯带长度，**一改即刻生效**；颜色「自选」弹圆形全彩盘，灭灯把亮度拖到 0 |
 | 调 Betaflight | 手机 App 走**蓝牙**、电脑配置器走 **TCP `tcp://192.168.4.1:5761`**，都是透传给飞控的真实参数 |
 | 无线 OTA | 网页上传 `firmware.bin` 升级，失败自动回滚 |
 
@@ -57,7 +57,7 @@
 
 **日常升级（无线 OTA）**：双击上电开无线 → 网页「设备」页选 **`firmware.bin`** → 开始升级（过程不能断电）。
 
-**固件从哪来**：本地 `dist/1.3.04-{merged,firmware}.bin`，或 GitHub Actions 的 `pavo20-led-firmware` 构件。
+**固件从哪来**：本地 `dist/1.3.08-{merged,firmware}.bin`，或 GitHub Release [`v1.3.08`](https://github.com/jimyu0628/pavo20-led-controller/releases/tag/v1.3.08) 附件。
 
 ---
 
@@ -69,7 +69,7 @@ python -m platformio run -d D:/MyProg/Pavo20-LED
 
 产物在 `.pio/build/esp32-c3/`：`firmware.bin`（OTA 用）、`bootloader.bin`、`partitions.bin`、`ota_data_initial.bin`。
 构建前会自动运行 `scripts/apply_rmt_patch.py`，给 ESP-IDF 5.3.1 的 RMT RX 驱动打上官方 5.3.4 崩溃补丁（本地与 GitHub Actions 共用、幂等；diff 原件在 `patches/`，详见开发手册 §5.2.1）。
-`merged.bin` 由这四段按 `0x0 / 0x8000 / 0x9000 / 0x10000` 合成，命令与「本机缺 pyserial 时的纯 Python 兜底」见开发手册 **§5.3**。版本号唯一来源是 `src/ota.cpp` 的 `OTA_VER`，改功能必须同步升号并追加开发手册 §8 日志。
+`merged.bin` 由这四段按 `0x0 / 0x8000 / 0x9000 / 0x10000` 合成，命令与「本机缺 pyserial 时的纯 Python 兜底」见开发手册 **§5.3**。版本号唯一来源是 `src/ota.cpp` 的 `OTA_VER`，改功能必须同步升号并追加 [`CHANGELOG.md`](CHANGELOG.md) 与开发手册 §8（维护规则见 `CHANGELOG.md` 文末）。
 
 ---
 
@@ -77,6 +77,7 @@ python -m platformio run -d D:/MyProg/Pavo20-LED
 
 | 文件 | 内容 |
 |---|---|
+| [`CHANGELOG.md`](CHANGELOG.md) | **版本更新日志**：1.0.01 ~ 1.3.08 每版改了什么 + 以后每版的维护规则 |
 | [`docs/安装使用说明.md`](docs/安装使用说明.md) | **用户手册**：接线、按键、灯效、遥控接管、无线调参、升级、常见问题 |
 | [`docs/开发说明手册.md`](docs/开发说明手册.md) | **开发手册**：架构、引脚、报文、版本日志 §8、解码/握手/判灭三个专题（§8.6~8.9） |
 | [`docs/项目移交总结.md`](docs/项目移交总结.md) | 完整技术交接与历史遗留问题 |
