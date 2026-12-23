@@ -57,7 +57,7 @@
 
 **日常升级（无线 OTA）**：双击上电开无线 → 网页「设备」页选 **`firmware.bin`** → 开始升级（过程不能断电）。
 
-**固件从哪来**：本地 `dist/1.3.08-{merged,firmware}.bin`，或 GitHub Release [`v1.3.08`](https://github.com/jimyu0628/pavo20-led-controller/releases/tag/v1.3.08) 附件。
+**固件从哪来**：本地 `dist/1.3.09-{merged,firmware}.bin`，或 GitHub Release [`v1.3.09`](https://github.com/jimyu0628/pavo20-led-controller/releases/tag/v1.3.09) 附件。
 
 ---
 
@@ -77,7 +77,7 @@ python -m platformio run -d D:/MyProg/Pavo20-LED
 
 | 文件 | 内容 |
 |---|---|
-| [`CHANGELOG.md`](CHANGELOG.md) | **版本更新日志**：1.0.01 ~ 1.3.08 每版改了什么 + 以后每版的维护规则 |
+| [`CHANGELOG.md`](CHANGELOG.md) | **版本更新日志**：1.0.01 ~ 1.3.09 每版改了什么 + 以后每版的维护规则 |
 | [`docs/安装使用说明.md`](docs/安装使用说明.md) | **用户手册**：接线、按键、灯效、遥控接管、无线调参、升级、常见问题 |
 | [`docs/开发说明手册.md`](docs/开发说明手册.md) | **开发手册**：架构、引脚、报文、版本日志 §8、解码/握手/判灭三个专题（§8.6~8.9） |
 | [`docs/项目移交总结.md`](docs/项目移交总结.md) | 完整技术交接与历史遗留问题 |
