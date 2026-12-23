@@ -65,6 +65,20 @@ static RGB scaled(const RGB& c, float f) {
 static inline float phOf(int phase) { return (float)phase / 1000.0f; }
 static inline float denom(int n)    { return (n > 1) ? (float)(n - 1) : 1.0f; }
 
+// 1.3.09：取所选颜色的色相，作为彩虹类灯效（7~9）的灯带起始色。
+// 白 / 黑没有色相（s=0），回落到 0°（红），与旧版起点一致。
+static uint16_t hueOf(const RGB& c) {
+    float r = (float)c.r / 255.0f, g = (float)c.g / 255.0f, b = (float)c.b / 255.0f;
+    float mx = fmaxf(r, fmaxf(g, b)), mn = fminf(r, fminf(g, b));
+    float d = mx - mn;
+    if (d < 1e-6f) return 0;
+    float h;
+    if (mx == r)      h = ((g - b) / d + (g < b ? 6.0f : 0.0f)) * 60.0f;
+    else if (mx == g) h = ((b - r) / d + 2.0f) * 60.0f;
+    else              h = ((r - g) / d + 4.0f) * 60.0f;
+    return (uint16_t)h % 360;
+}
+
 // mode 1: 单色常亮
 static void fxSolid(RGB* out, int n, const RGB& c, float ph) {
     for (int i = 0; i < n; i++) out[i] = c;
@@ -76,25 +90,26 @@ static void fxBreath(RGB* out, int n, const RGB& c, float ph) {
     for (int i = 0; i < n; i++) out[i] = scaled(c, v);
 }
 
-// mode 3: 单跑马光斑 —— 网页 exp(-dd*dd*0.9)，dd 取环绕最短距离
+// mode 3: 单跑马灯光斑 —— 网页 exp(-dd*dd*0.225)，dd 取环绕最短距离
+//   1.3.09：系数 0.9→0.225（/4），光斑宽度 ×2，亮灯部分加长一倍、顿挫感更少
 static void fxMarquee(RGB* out, int n, const RGB& c, float ph) {
     float p = ph * (float)n;
     for (int i = 0; i < n; i++) {
         float dd = fabsf((float)i - p);
         float wrap = (float)n - dd;
         if (wrap < dd) dd = wrap;
-        out[i] = scaled(c, expf(-dd * dd * 0.9f));
+        out[i] = scaled(c, expf(-dd * dd * 0.225f));
     }
 }
 
-// mode 4: 双跑马（一对光斑反向绕行）
+// mode 4: 双边跑马灯（一对光斑反向绕行，宽度同步 ×2）
 static void fxMarquee2(RGB* out, int n, const RGB& c, float ph) {
     float p1 = ph * (float)n;
     float p2 = (1.0f - ph) * (float)n;
     for (int i = 0; i < n; i++) {
         float a1 = fabsf((float)i - p1);
         float a2 = fabsf((float)i - p2);
-        float v = fmaxf(expf(-a1 * a1 * 0.9f), expf(-a2 * a2 * 0.9f));
+        float v = fmaxf(expf(-a1 * a1 * 0.225f), expf(-a2 * a2 * 0.225f));
         out[i] = scaled(c, v);
     }
 }
@@ -123,32 +138,36 @@ static void fxDoubleFlash(RGB* out, int n, const RGB& c, float ph,
     for (int i = 0; i < n; i++) out[i] = on ? c : RGB();
 }
 
-// mode 7: 彩虹呼吸 —— 沿灯带两圈彩虹 + 整体呼吸（网页 h=i/d*720）
+// mode 7: 彩虹呼吸 —— 沿灯带两圈彩虹 + 整体呼吸（网页 h=h0+i/d*720）
 //   1.1.05：原来一条彩虹铺满整条灯带，16 颗时每颗色差很小、看着不明显，
-//   改成两圈（红→紫→红→紫），同样长度下色相对比翻倍。
+//   改成两圈，同样长度下色相对比翻倍。
+//   1.3.09：加 h0 = 所选颜色的色相，作为灯带起始颜色。
 static void fxRainbowBreath(RGB* out, int n, const RGB& c, float ph) {
+    uint16_t h0 = hueOf(c);
     float v = 0.08f + 0.92f * (0.5f + 0.5f * sinf(ph * TAU));
     float d = denom(n);
     for (int i = 0; i < n; i++) {
-        uint16_t h = (uint16_t)((float)i / d * 720.0f) % 360;
+        uint16_t h = (uint16_t)((float)h0 + (float)i / d * 720.0f) % 360;
         hsv2rgb(h, 255, (uint8_t)(255.0f * v), out[i]);
     }
 }
 
-// mode 8: 彩虹流动 —— h=(i/d*720 + ph*360)%360（空间两圈，时间仍一圈）
+// mode 8: 彩虹流动 —— h=(h0+i/d*720 + ph*360)%360（空间两圈，时间仍一圈）
 static void fxRainbowFlow(RGB* out, int n, const RGB& c, float ph) {
+    uint16_t h0 = hueOf(c);
     float d = denom(n);
     for (int i = 0; i < n; i++) {
-        uint16_t h = (uint16_t)((float)i / d * 720.0f + ph * 360.0f) % 360;
+        uint16_t h = (uint16_t)((float)h0 + (float)i / d * 720.0f + ph * 360.0f) % 360;
         hsv2rgb(h, 255, 255, out[i]);
     }
 }
 
-// mode 9: 双边彩虹 —— h=|2*i/d-1|*360，网页里是静止图案（无 ph 项）
+// mode 9: 双边彩虹 —— h=(h0+|2*i/d-1|*360)%360，网页里是静止图案（无 ph 项）
 static void fxRainbow2(RGB* out, int n, const RGB& c, float ph) {
+    uint16_t h0 = hueOf(c);
     float d = denom(n);
     for (int i = 0; i < n; i++) {
-        uint16_t h = (uint16_t)(fabsf(2.0f * (float)i / d - 1.0f) * 360.0f) % 360;
+        uint16_t h = (uint16_t)((float)h0 + fabsf(2.0f * (float)i / d - 1.0f) * 360.0f) % 360;
         hsv2rgb(h, 255, 255, out[i]);
     }
 }
@@ -156,7 +175,7 @@ static void fxRainbow2(RGB* out, int n, const RGB& c, float ph) {
 // ---------- 总入口 ----------
 void renderEffect(RGB* out, int n, int mode, const RGB& color, int phase,
                   uint32_t periodMs) {
-    // 网页里「颜色=关」强制 v=0，对彩虹模式同样有效（彩虹色相来自位置，不看颜色）
+    // 颜色纯黑（自选色默认 = 旧「关」语义）时彩虹也全灭；彩虹起始色相由 hueOf(color) 取
     if (mode >= 7 && color.r == 0 && color.g == 0 && color.b == 0) {
         for (int i = 0; i < n; i++) out[i] = RGB();
         return;

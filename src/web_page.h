@@ -487,14 +487,14 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
         <div class="ends" id="spdEnds"><span>很慢</span><span>很快</span></div>
       </div>
       <div class="chips three" id="chSpd"></div>
-      <div class="tip"><span>·</span><span id="spdTip">常亮模式不用速度；呼吸、跑马、彩虹类才看得出差别。</span></div>
+      <div class="tip"><span>·</span><span id="spdTip">常亮模式不用速度；呼吸、跑马灯、彩虹类才看得出差别。</span></div>
     </section>
 
     <!-- 颜色（7 预设 + 自选色盘） -->
     <section class="panel" data-k="color">
       <div class="phead"><span class="pt">颜色</span><span class="pv" id="vColor">—</span></div>
       <div class="colors" id="colors"></div>
-      <div class="tip"><span>·</span><span>彩虹类模式自己循环变色，不受这里影响；点「自选」弹出色盘挑任意颜色，<b>改完即刻生效</b>。要灭灯把亮度拖到 0。</span></div>
+      <div class="tip"><span>·</span><span>彩虹类模式的<b>灯带起始颜色</b>由这里决定（从所选色相开始渐变）；点「自选」弹出色盘可挑任意起始色，<b>改完即刻生效</b>。要灭灯把亮度拖到 0。</span></div>
     </section>
 
     <!-- 灯带长度 -->
@@ -724,7 +724,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
           <li><b>灯带长度</b> —— 轨道粗调，两边的 <b>&minus; / +</b> 一颗一颗精调，长按会连发。范围 1~<span class="cmax">64</span>。</li>
         </ul>
         <p><b>改完立即生效，没有「应用」按钮</b>（1.3.06 起）：点模式、拖亮度/速度/长度、选颜色或色盘选色，灯带马上跟着变，断电也会记住。</p>
-        <p>几种不能调的：常亮模式不用速度；彩虹类（07~09）自己循环变色，颜色设置对它们无效。</p>
+        <p>常亮模式不用速度；彩虹类（07~09）沿灯带渐变，<b>颜色</b>一栏决定灯带的起始颜色（白/黑默认从红开始）。</p>
         <p><b>模式 0（Betaflight）下，亮度 / 速度 / 颜色三格会自动收起来</b>：这三项固件在模式 0 里完全不读，颜色和动画都由飞控的 LED 设置决定，滑了也不会变。要用本地灯效才把它们放出来（切回模式 1~9 即恢复）。「灯带长度」仍然有效——它决定飞控多少颗映射到本板多少颗（1:1 / 1:2 / 1:4）。</p>
         <p>末尾有几颗不亮不是坏了：灯带实际颗数比设置的多，多出来的不点亮而已，把「灯带长度」调大即可。</p>
         <div class="note"><b>模式 0 与飞控遥控（1.1.08 起；1.3.01 起可快拨）</b>：开机默认在模式 1~9，灯效本地独立跑，飞控开关<b>暂时不管灯</b>。
@@ -825,7 +825,7 @@ static const char HTML_PAGE[] = R"rawliteral(<!DOCTYPE html>
 
 <script>
 /* ================= 固件侧的常量与状态 ================= */
-var MODES = ["Betaflight","常亮","呼吸","跑马","双边跑马","导向","爆闪","彩虹呼吸","彩虹渐变","双边彩虹"];
+var MODES = ["Betaflight","常亮","呼吸","跑马灯","双边跑马灯","导向","爆闪","彩虹呼吸","彩虹渐变","双边彩虹"];
 
 /* 顺序必须与 effects.cpp 的 COLORS[] 一致：白红黄蓝绿青品红、自选色（1.3.06 起第 8 格是色盘） */
 var COLORS = [
@@ -1289,7 +1289,7 @@ function syncAll(){
                                         : "<span>很慢</span><span>很快</span>";
   $("spdTip").textContent   = isFlash()
       ? "闪两下后停多久 —— 65 档约 0.7 秒，闪光节奏本身不变。"
-      : "常亮模式不用速度；呼吸、跑马、彩虹类才看得出差别。";
+      : "常亮模式不用速度；呼吸、跑马灯、彩虹类才看得出差别。";
   // 常用档按钮的文字：爆闪时「慢/中/快」改「短/中/长」（档位值不变，仍 10/50/90）
   var spdBtns = $("chSpd").children;
   if(spdBtns.length === 3){
@@ -2032,6 +2032,9 @@ function px(i, n, t){
   if(st.color === 7){         // 1.3.08：自选色走 RGB 直出，v 从 1 起（RGB 自身已含明度，避免双重压暗）
     h = 0; s = 0; v = 1;
   }
+  /* 1.3.09：彩虹类（7~9）以所选颜色的色相为灯带起始色（白/黑无色相，回落 0° 红） */
+  var h0 = (st.color === 7) ? rgb2hsv(st.cr, st.cg, st.cb)[0]
+                            : (c.h >= 0 ? c.h : 0);
 
   switch(st.mode){
     case 0: {
@@ -2045,15 +2048,16 @@ function px(i, n, t){
     case 1: v = 1; break;
     case 2: v = 0.06 + 0.94 * (0.5 + 0.5 * Math.sin(ph * 6.2832 - 1.5708)); break;
     case 3: {
+      // 1.3.09：系数 0.9→0.225（/4），亮灯部分加长一倍，顿挫感更少
       var p3 = ph * n;
       var dd3 = Math.abs(i - p3); dd3 = Math.min(dd3, n - dd3);
-      v = Math.exp(-dd3 * dd3 * 0.9);
+      v = Math.exp(-dd3 * dd3 * 0.225);
       break;
     }
     case 4: {
       var p1 = ph * n, p2 = (1 - ph) * n;
       var a1 = Math.abs(i - p1), a2 = Math.abs(i - p2);
-      v = Math.max(Math.exp(-a1*a1*0.9), Math.exp(-a2*a2*0.9));
+      v = Math.max(Math.exp(-a1*a1*0.225), Math.exp(-a2*a2*0.225));
       break;
     }
     case 5: {
@@ -2070,19 +2074,21 @@ function px(i, n, t){
       break;
     }
     case 7:
-      h = (i / d * 720) % 360;   // 1.1.05：一圈彩虹改两圈，色差更明显
+      h = (h0 + i / d * 720) % 360;   // 1.3.09：h0 起始色 + 两圈彩虹
       v = 0.08 + 0.92 * (0.5 + 0.5 * Math.sin(ph * 6.2832));
       break;
     case 8:
-      h = (i / d * 720 + ph * 360) % 360;  // 空间两圈，时间仍一圈
+      h = (h0 + i / d * 720 + ph * 360) % 360;  // 空间两圈，时间仍一圈
       v = 1;
       break;
     case 9:
-      h = Math.abs(2 * i / d - 1) * 360;
+      h = (h0 + Math.abs(2 * i / d - 1) * 360) % 360;
       v = 1;
       break;
   }
 
+  /* 与固件 renderEffect() 同口径：彩虹类选纯黑（自选色默认）视为关灯 */
+  if(st.mode >= 7 && st.color === 7 && st.cr === 0 && st.cg === 0 && st.cb === 0) v = 0;
   v *= st.bright / 100;
   if(st.mode >= 7) s = 100;
   return [h, s, v];
@@ -2134,8 +2140,9 @@ function drawStrip(t){
         // 1.1.09：真实帧直接按 rgb 画，**不乘本板亮度** —— 固件透明转发也不做亮度，
         // 两边同口径才能对照；乘了会让预览比实物暗，反而看不出色序问题。
         col = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
-      }else if(st.color === 7){
+      }else if(st.color === 7 && st.mode < 7){
         // 1.3.08：自选色直接按 RGB × 效果包络 × 亮度画，与固件 activeColor() 同口径
+        // 1.3.09：彩虹类（7~9）的自选色只取色相作起点，仍走 hsl 分支画彩虹
         var b = Math.min(1, v);
         col = "rgb(" + Math.round(st.cr * b) + "," + Math.round(st.cg * b) + "," + Math.round(st.cb * b) + ")";
       }else{
